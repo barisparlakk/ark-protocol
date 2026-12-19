@@ -18,7 +18,7 @@ On local Anvil only, `script/demo-local.sh` then runs an end-to-end smoke run (s
 ## Prerequisites
 
 - Foundry 1.10.x (`forge`, `cast`, `anvil`). Built and tested with 1.10.1.
-- `jq` and `git` on `PATH` for the finalize step.
+- `jq` and `git` on `PATH` for the finalize step and `script/demo-local.sh`.
 - Run every command from the `ark-protocol/` directory.
 - `forge build` must succeed and `out/` must be built from the commit you deploy. The finalize step compares on-chain code with `out/`.
 - Finalize from the same checkout, commit and `FOUNDRY_PROFILE` you deployed with. `build`, `git` and the artifact hashes are read at finalize time, not deploy time.
@@ -72,7 +72,7 @@ script/deploy-local.sh                    # terminal 2: deploy + finalize + demo
 script/demo-local.sh                      # optional: end-to-end smoke run (see below)
 ```
 
-`script/deploy-local.sh` is the only file that contains keys: Anvil's public default dev keys, labelled as such.
+`script/deploy-local.sh` and `script/demo-local.sh` are the only files that contain keys: Anvil's public default dev keys (accounts 0–3), labelled as such. Both refuse any chain but 31337.
 
 - It refuses to run unless the RPC reports chain id 31337.
 - It uses account 0 as deployer, registry owner, hub owner, subject creator and resolver.
