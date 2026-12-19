@@ -1,5 +1,16 @@
 export type OutcomeKey = 'ok' | 'off';
 
+export type SceneDriver = { mode: 'loop' } | { mode: 'scrub'; T: number };
+
+export interface CameraPose {
+  pos: readonly [number, number, number];
+  look: readonly [number, number, number];
+}
+
+export interface SetCameraOptions {
+  snap?: boolean;
+}
+
 export interface SceneState {
   cycle: number;
   t: number;
@@ -25,9 +36,17 @@ export interface ArkSceneOptions {
   stage: HTMLElement;
   overlay: OverlayRefs;
   debugTime?: number;
+  initialDriver?: SceneDriver;
+  initialCamera?: CameraPose;
+  initialStoryLayout?: boolean;
+  staticFrame?: boolean;
+  onReady?: () => void;
 }
 
 export interface ArkSceneHandle {
+  setDriver(driver: SceneDriver): void;
+  setCamera(pose: CameraPose | null, opts?: SetCameraOptions): void;
+  setStoryLayout(inStory: boolean): void;
   dispose(): void;
   restart(): void;
 }
