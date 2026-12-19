@@ -1,0 +1,7 @@
+out/
+cache/
+broadcast/
+.env
+.DS_Store
+node_modules/
+.next/
