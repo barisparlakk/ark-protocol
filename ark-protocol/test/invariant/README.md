@@ -1,8 +1,8 @@
 # Invariant tests
 
-Stateful tests driven through handler contracts: `handlers/<Name>Handler.sol`, suites `<Name>.invariant.t.sol`, invariants `invariant_<property>`.
+Stateful campaigns driven through handler contracts under `handlers/`:
 
-Not written yet: they land after the ABI freeze.
+- `ArkProtocol.invariant.t.sol` + `handlers/ArkProtocolHandler.sol` (`fail_on_revert = false`): multi-subject campaign with bounded actors (creator, resolver, 5 source signers, outsider) covering honest/dissenting/stale evidence, idempotent replay, propose, challenge, uphold, dismiss, finalize, expire, time warps, and subject/source activation toggles. Asserts version monotonicity, finalize-only state changes and schema validity, finalize timing/status bounds, finalize-time policy thresholds, resolver challenge exclusion and per-stakeholder single challenge, strictly increasing `observedAt`, at most one finalized proposal per `(subject, version)` + single passing target per snapshot, EVM event-log timeline replay, and the P3-02 cumulative Pending challenge window property.
+- `ArkStrict.invariant.t.sol` + `handlers/ArkStrictHandler.sol` (`fail_on_revert = true`): narrower campaign where every handler action checks documented preconditions before calling the protocol directly, failing immediately if any preconditioned action reverts unexpectedly.
 
-- `[profile.*.invariant]` in `foundry.toml` sets runs and depth. `fail_on_revert = false`; handlers bound their own inputs and track ghost state.
-- Planned invariants: a subject's state version only increases and only on `finalize`; a finalized state is always a valid state of the subject's schema; a signer nonce never decreases and each digest is accepted at most once; a policy never changes after registration; hub modules change only through the owner.
+Run counts and depth come from `[profile.*.invariant]` in `foundry.toml` (`FOUNDRY_PROFILE=ci` for CI).
