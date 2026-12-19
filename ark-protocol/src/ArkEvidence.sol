@@ -88,10 +88,11 @@ contract ArkEvidence is IArkEvidence {
 
     /// @notice Records evidence signed by an authorized source. Anyone may relay it.
     /// @dev Checks, in order: subject active, payload hash set, outcome is a schema state,
-    ///      observation window valid and within the policy TTL, nonce fits in uint64, signature
-    ///      well-formed. If the resulting `evidenceId` is already recorded, it is returned without
-    ///      any state change or event (idempotent relay). Otherwise: observation newer than the
-    ///      source's latest, signer authorized for `sourceId`.
+    ///      nonce fits in uint64, signature well-formed, signer authorized for `sourceId`. If the
+    ///      resulting `evidenceId` is already recorded, it is returned without any state change or
+    ///      event (idempotent relay, even past `validUntil` or after a TTL-shortening migration).
+    ///      Otherwise: observation window valid and within the policy TTL, and observation strictly
+    ///      newer than the source's latest.
     function submitEvidence(
         bytes32 subjectId,
         bytes32 sourceId,
@@ -106,21 +107,23 @@ contract ArkEvidence is IArkEvidence {
         if (!subject.exists || !subject.active) revert SubjectNotActive(subjectId);
         if (evidenceHash == bytes32(0)) revert InvalidEvidenceHash();
         if (!registry.isValidState(subject.schemaId, outcome)) revert InvalidOutcome(outcome);
-        _checkWindow(subject, observedAt, validUntil);
         if (nonce > type(uint64).max) revert NonceOutOfRange(nonce);
 
         bytes32 digest = hashEvidence(subjectId, sourceId, evidenceHash, outcome, observedAt, validUntil, nonce);
         address signer = _recover(digest, signature);
+        if (!registry.isAuthorizedSource(subjectId, sourceId, signer)) revert UnauthorizedSource(sourceId, signer);
+
         evidenceId = keccak256(abi.encode(digest, signer));
-        // A relay of an item that already landed (front-run copy, retried bundle) is a no-op.
+        // A relay of an item that already landed (front-run copy, retried bundle) is a no-op,
+        // even if `validUntil` has since passed or the subject migrated to a shorter TTL.
         if (_records[evidenceId].exists) return evidenceId;
 
+        _checkWindow(subject, observedAt, validUntil);
         bytes32 latestId = latestEvidenceId[subjectId][sourceId];
         if (latestId != bytes32(0)) {
             uint64 latestObservedAt = _records[latestId].observedAt;
             if (observedAt <= latestObservedAt) revert StaleObservation(observedAt, latestObservedAt);
         }
-        if (!registry.isAuthorizedSource(subjectId, sourceId, signer)) revert UnauthorizedSource(sourceId, signer);
 
         _records[evidenceId] = EvidenceRecord({
             subjectId: subjectId,

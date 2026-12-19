@@ -76,8 +76,9 @@ interface IArkEvidence {
     ) external view returns (bytes32 digest);
 
     /// @notice Records signed evidence and returns its id. Relaying an item whose `evidenceId` is
-    ///         already recorded returns that id without state change or event, as long as the
-    ///         item still passes the subject, outcome and observation-window checks.
+    ///         already recorded returns that id without state change or event (even past
+    ///         `validUntil` or after a TTL-shortening migration), provided the subject is active,
+    ///         the signature is valid, and the recovered signer is still authorized for `sourceId`.
     function submitEvidence(
         bytes32 subjectId,
         bytes32 sourceId,
