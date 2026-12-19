@@ -2,13 +2,51 @@
 src = "src"
 out = "out"
 libs = ["lib"]
+test = "test"
+script = "script"
+remappings = ["forge-std/=lib/forge-std/src/"]
+
+# Bytecode-affecting settings. Changing any of these changes deployed bytecode
+# and every hash recorded in deployment manifests.
 solc_version = "0.8.24"
 optimizer = true
 optimizer_runs = 200
 via_ir = true
+# solc 0.8.24 tops out at cancun. Cancun bytecode is forward-compatible with the
+# newer forks Monad Testnet runs; see docs/deployment.md before raising this.
+evm_version = "cancun"
+
+# Scripts may only write deployment manifests. No ffi.
+fs_permissions = [{ access = "read-write", path = "./deployments" }]
+ffi = false
+
+[profile.default.fuzz]
+runs = 256
+
+[profile.default.invariant]
+runs = 64
+depth = 64
+fail_on_revert = false
+
+# CI: same bytecode, more fuzzing.
+[profile.ci]
+verbosity = 2
+
+[profile.ci.fuzz]
+runs = 10000
+
+[profile.ci.invariant]
+runs = 512
+depth = 128
+fail_on_revert = false
+
+[lint]
+lint_on_build = true
+exclude_lints = []
 
 [rpc_endpoints]
 monad_testnet = "${MONAD_TESTNET_RPC_URL}"
+anvil = "http://127.0.0.1:8545"
 
 [etherscan]
 monad_testnet = { key = "${MONAD_EXPLORER_API_KEY}", url = "https://api-testnet.monadexplorer.com/api" }
