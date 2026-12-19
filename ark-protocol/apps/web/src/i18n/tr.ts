@@ -1,4 +1,6 @@
-export const TR = {
+import { EN } from './en';
+
+const TR_TR = {
   title: 'ARK, kanıt duruma dönüşür',
   nav: {
     ariaLabel: 'Ana menü',
@@ -104,3 +106,50 @@ export const TR = {
     copied: 'Kopyalandı',
   },
 } as const;
+
+type Widen<T> = T extends string
+  ? string
+  : T extends number
+    ? number
+    : T extends boolean
+      ? boolean
+      : T extends (...args: infer A) => infer R
+        ? (...args: A) => R
+        : T extends readonly (infer U)[]
+          ? readonly Widen<U>[]
+          : { readonly [K in keyof T]: Widen<T[K]> };
+
+export type Strings = Widen<typeof TR_TR>;
+export type Lang = 'tr' | 'en';
+
+function readLang(): Lang {
+  try {
+    const q = new URLSearchParams(window.location.search).get('lang');
+    if (q === 'en' || q === 'tr') {
+      window.localStorage.setItem('ark-lang', q);
+      return q;
+    }
+    return window.localStorage.getItem('ark-lang') === 'en' ? 'en' : 'tr';
+  } catch {
+    return 'tr';
+  }
+}
+
+export const LANG: Lang = readLang();
+export const TR: Strings = LANG === 'en' ? EN : TR_TR;
+
+export function setLang(lang: Lang): void {
+  try {
+    window.localStorage.setItem('ark-lang', lang);
+  } catch {
+    /* storage unavailable: the query string still carries the choice */
+  }
+  const url = new URL(window.location.href);
+  url.searchParams.set('lang', lang);
+  window.location.href = url.toString();
+}
+
+if (typeof document !== 'undefined') {
+  document.documentElement.lang = LANG;
+  document.title = TR.title;
+}

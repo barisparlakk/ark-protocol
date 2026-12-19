@@ -1,5 +1,5 @@
 import type { MouseEvent } from 'react';
-import { TR } from '../../i18n/tr';
+import { LANG, setLang, TR } from '../../i18n/tr';
 
 export interface HeroProps {
   onDemoClick?: (event: MouseEvent<HTMLAnchorElement>) => void;
@@ -20,9 +20,20 @@ export function Hero({ onDemoClick }: HeroProps) {
             </a>
           ))}
         </div>
-        <a className="btn primary small" href={TR.nav.cta.href} onClick={onDemoClick}>
-          {TR.nav.cta.label}
-        </a>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button
+            type="button"
+            className="btn ghost small"
+            onClick={() => setLang(LANG === 'tr' ? 'en' : 'tr')}
+            aria-label={LANG === 'tr' ? 'Switch to English' : 'Türkçeye geç'}
+            lang={LANG === 'tr' ? 'en' : 'tr'}
+          >
+            {LANG === 'tr' ? 'EN' : 'TR'}
+          </button>
+          <a className="btn primary small" href={TR.nav.cta.href} onClick={onDemoClick}>
+            {TR.nav.cta.label}
+          </a>
+        </div>
       </nav>
       <div className="panel">
         <h1 id="hero-title">
