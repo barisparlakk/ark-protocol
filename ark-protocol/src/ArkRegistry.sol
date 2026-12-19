@@ -199,6 +199,9 @@ contract ArkRegistry is IArkRegistry {
     /// @dev Every call resets `activeSince` to now, so evidence observed under a previous
     ///      configuration (old signer, or before a deactivation) is never counted again.
     ///      A signer can back at most one active source per subject.
+    ///      A `sourceId` names a slot, not an operator: slots are never released (the cap counts
+    ///      every id ever configured), so a retired id may later carry an unrelated signer. An
+    ///      operator epoch is identified by `(sourceId, signer, activeSince)`.
     function configureSource(bytes32 subjectId, bytes32 sourceId, address signer, bool active) external {
         Subject storage subject = _creatorSubject(subjectId);
         if (sourceId == bytes32(0)) revert InvalidSource();

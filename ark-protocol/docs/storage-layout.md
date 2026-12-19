@@ -8,7 +8,7 @@ Constants and immutables use no storage slots:
 | Contract | Constant / immutable |
 |---|---|
 | ArkHub | `PROTOCOL_VERSION = 1` |
-| ArkRegistry | `MAX_STATES_PER_SCHEMA = 32`, `MAX_SOURCES_PER_SUBJECT = 16`, `MAX_DURATION = 30 days` |
+| ArkRegistry | `MAX_STATES_PER_SCHEMA = 32`, `MAX_SOURCES_PER_SUBJECT = 16`, `MAX_DURATION = 30 days`, `_MIN_CHALLENGE_PERIOD = 60` (private) |
 | ArkEvidence | `EVIDENCE_TYPEHASH`, `registry`, cached EIP-712 chain id / separator / address |
 | ArkStateEngine | `VERIFIER_GAS_LIMIT = 150_000`, `registry`, `evidence` |
 
@@ -43,7 +43,7 @@ Struct packing:
 | Struct | Slots | Layout |
 |---|---|---|
 | Schema | 2 | `[0] initialState` · `[1] stateCount u8, exists` |
-| Policy | 6 | `[0] schemaId` · `[1] familyId` · `[2] previousPolicyId` · `[3] version u32, minParticipants u16, minAgreeing u16, minAgreementBps u16, evidenceTTL u32, challengePeriod u32, resolutionTimeout u32` · `[4] verifier` · `[5] resolver, exists` |
+| Policy | 6 | `[0] schemaId` · `[1] familyId` · `[2] previousPolicyId` · `[3] version u32, minParticipants u16, minAgreeing u16, minAgreementBps u16, minParticipationBps u16, evidenceTTL u32, challengePeriod u32, resolutionTimeout u32` (24 of 32 bytes) · `[4] verifier` · `[5] resolver, exists` |
 | Subject | 4 | `[0] creator, createdAt u64, sourceCount u8, active, exists` · `[1] schemaId` · `[2] policyId` · `[3] metadataHash` |
 | Source | 1 | `[0] signer, activeSince u64, active, exists` |
 
@@ -51,9 +51,10 @@ Struct packing:
 
 | Slot | Name | Type | Purpose |
 |---|---|---|---|
-| 0 | nonces | mapping(address => uint256) | Per-signer sequential nonce |
-| 1 | _records | mapping(bytes32 => EvidenceRecord) | Evidence commitments by evidenceId |
-| 2 | latestEvidenceId | mapping(bytes32 => mapping(bytes32 => bytes32)) | Latest evidence per (subject, source) |
+| 0 | _records | mapping(bytes32 => EvidenceRecord) | Evidence commitments by evidenceId |
+| 1 | latestEvidenceId | mapping(bytes32 => mapping(bytes32 => bytes32)) | Latest evidence per (subject, source) |
+
+There is no nonce storage: the signed `nonce` is signer-chosen and only stored in the record.
 
 | Struct | Slots | Layout |
 |---|---|---|
@@ -67,18 +68,23 @@ Raw payload bytes are never stored on-chain; `evidenceHash` commits to the off-c
 |---|---|---|---|
 | 0 | _states | mapping(bytes32 => StateRecord) | Finalized state per subject |
 | 1 | _proposals | mapping(bytes32 => Proposal) | Proposal lifecycle |
+| 2 | _challengers | mapping(bytes32 => mapping(address => bool)) | Stakeholders that already challenged a proposal (one challenge each) |
 
 | Struct | Slots | Layout |
 |---|---|---|
 | StateRecord | 3 | `[0] currentState` · `[1] version u64, lastTransitionAt u64, initialized` · `[2] lastTransitionId` |
 | Proposal | 7 | `[0] subjectId` · `[1] policyId` · `[2] fromState` · `[3] toState` · `[4] evidenceRoot` · `[5] subjectVersion u64, proposedAt u64, challengeDeadline u64, expiresAt u64` · `[6] proposer, challengedAt u64, status u8, participants u8, agreeing u8` |
 
+`Proposal` keeps the propose-time snapshot (`evidenceRoot`, `participants`, `agreeing`). The set used
+at finalization is only emitted in `StateTransitioned`; it is not stored.
+
 ## Storage isolation
 
 All protocol state is keyed by `subjectId` (or by ids derived from it). There is no global counter
-written by every subject operation, so unrelated subjects do not contend on the same slots. The only
-cross-subject slot written on the hot path is `ArkEvidence.nonces[signer]`, shared by a signer that
-serves several subjects. No correctness property depends on Monad parallel-execution behaviour.
+written by every subject operation, so unrelated subjects do not contend on the same slots. Since
+the per-signer nonce was removed, no slot written on the hot path is shared across subjects: a
+signer serving several subjects writes only that subject's `latestEvidenceId` and its own records.
+No correctness property depends on Monad parallel-execution behaviour.
 
 ## Deployment review
 
