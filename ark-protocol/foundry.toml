@@ -12,8 +12,8 @@ solc_version = "0.8.24"
 optimizer = true
 optimizer_runs = 200
 via_ir = true
-# solc 0.8.24 tops out at cancun. Cancun bytecode is forward-compatible with the
-# newer forks Monad Testnet runs; see docs/deployment.md before raising this.
+# solc 0.8.24 tops out at cancun, which is also what the build used before it was
+# pinned. Monad Testnet runs a newer fork; see docs/deployment.md before changing this.
 evm_version = "cancun"
 
 # Scripts may only write deployment manifests. No ffi.
