@@ -1,11 +1,9 @@
 # Gas benchmarks
 
-Focused benchmarks for hot paths (`submitEvidence`, `proposeTransition` at 2/3/32 evidence items, `finalize`), one scenario per test so `forge snapshot` lines stay comparable.
+Focused hot-path benchmarks with +10% regression bounds on frozen ABI v1 in `ArkGas.t.sol`:
 
-Not written yet, and `.gas-snapshot` is not committed until the ABI is frozen. Then:
+- `submitEvidence` (cold first write and warm overwrite)
+- `proposeTransition` (16 sources, without and with a 140k-gas verifier)
+- `finalize` (16 sources, unchanged evidence set and changed evidence set with 140k-gas verifier)
 
-```bash
-forge snapshot                 # write .gas-snapshot
-forge snapshot --check         # fail if any number moved
-forge snapshot --diff          # show the deltas
-```
+Run with `forge test --match-path 'test/gas/*' -vv` to inspect logged gas numbers.
