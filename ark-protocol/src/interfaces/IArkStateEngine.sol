@@ -23,7 +23,8 @@ interface IArkStateEngine {
         None,
         /// Subject version or policy changed after the proposal was created.
         Superseded,
-        /// The proposal was not finalized before `expiresAt`.
+        /// The proposal was not finalized before `expiresAt`, or its finalize-time evidence
+        /// re-aggregation failed at or after `challengeDeadline`.
         FinalizationWindowElapsed,
         /// The resolver did not resolve the challenge before `challengedAt + resolutionTimeout`.
         ResolverTimeout
@@ -42,12 +43,14 @@ interface IArkStateEngine {
 
     /// @notice A transition proposal. Records the propose-time evidence snapshot; the set actually
     ///         used at finalization is reported in `StateTransitioned`.
-    /// @param proposedAt Challenges are accepted while `now < proposedAt + policy.challengePeriod`
-    ///        (the original deadline), whatever happens to `challengeDeadline`.
-    /// @param challengeDeadline Finalize allowed from this time. Starts at the original deadline;
-    ///        a dismissal at a later time moves it to the dismissal time (it never moves earlier).
+    /// @param proposedAt Proposal creation timestamp. The challenge clock pauses while `Challenged`;
+    ///        challenges are accepted while `now < proposedAt + policy.challengePeriod + pausedDuration`
+    ///        (equal to `challengeDeadline` once Pending).
+    /// @param challengeDeadline Finalize allowed from this time. Starts at `proposedAt + challengePeriod`;
+    ///        each dismissal adds `now - challengedAt` to `pausedDuration` and sets
+    ///        `challengeDeadline = max(proposedAt + challengePeriod + pausedDuration, now)`.
     /// @param expiresAt Finalize allowed while `now <= expiresAt`; afterwards the proposal can only
-    ///        expire. Always `challengeDeadline + evidenceTTL`.
+    ///        expire. Equals `challengeDeadline + min(evidenceTTL, 1 hours)`.
     /// @param challengedAt Timestamp of the latest challenge, 0 if never challenged.
     /// @param participants Propose-time participant count.
     /// @param agreeing Propose-time agreeing count.

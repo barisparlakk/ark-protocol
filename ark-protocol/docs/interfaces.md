@@ -34,7 +34,8 @@ Deployment order: `ArkRegistry(owner)` → `ArkEvidence(registry)` → `ArkState
 
 There is no token, no bond and no on-chain arbitration. Challenge spam is bounded by restricting
 challengers to subject stakeholders, allowing each stakeholder one challenge per proposal, and
-accepting no challenge after the proposal's original deadline.
+accepting no challenge once the effective challenge deadline (`proposedAt + challengePeriod + pausedDuration`)
+has passed.
 
 ### Accepted as is in v1 (documented trust and liveness properties)
 
@@ -58,10 +59,15 @@ accepting no challenge after the proposal's original deadline.
 - **Policy migration is a creator veto (N-13).** `migrateSubjectPolicy` supersedes every pending or
   challenged proposal immediately. "The creator is fully trusted for its subject" includes this
   unilateral veto. Migration is one-way (strictly higher version in the same family).
-- **`minParticipants` is the collusion threshold** when `minParticipationBps = 0`: that many keys
-  reporting first after a transition can carry a proposal at propose time (the finalize re-check
-  then requires the same majority over everything reported by the deadline). Register policies
-  sized to typical source counts, or set `minParticipationBps`.
+- **`minParticipants` and minority lapse-timing.** When `minParticipationBps = 0`, `minParticipants`
+  is the collusion threshold: that many keys reporting first after a transition can carry a proposal
+  at propose time (the finalize re-check then requires the same majority over everything reported by
+  the deadline). Even with `minParticipationBps > 0`, if `minParticipationBps * minAgreementBps <= 50_000_000`
+  and nobody calls `expireProposal` when dissent blocks a proposal at `challengeDeadline`, a minority
+  could still finalize during a brief lapse in honest sources' evidence inside `[challengeDeadline, expiresAt]`.
+  Register policies with `minParticipationBps * minAgreementBps > 50_000_000` (and/or `minAgreeing > activeSources / 2`),
+  keep `evidenceTTL` close to `challengePeriod`, and run a keeper to call `expireProposal` on blocked
+  proposals once `challengeDeadline` passes.
 
 ## Aggregation rule (normative)
 
@@ -95,10 +101,12 @@ given evidence snapshot.
 unchanged since the proposal, otherwise it would be superseded) and the same policy. Dissent
 reported during the challenge window, evidence whose `validUntil` passed, and sources revoked or
 rotated after the proposal are therefore all taken into account, and `finalize` reverts with the
-threshold errors above if the set no longer passes. Such a proposal stays Pending; it can still
-finalize later (until `expiresAt`) if the evidence supports it again. Sources must report at least
-once per `evidenceTTL` (policy validation guarantees `evidenceTTL >= challengePeriod`) or their
-proposals cannot finalize.
+threshold errors above if the set no longer passes. Calling `finalize` on a failing set leaves the
+proposal `Pending` (so it can finalize later within `expiresAt` if fresh evidence supports it again),
+while anyone can immediately close a blocked `Pending` proposal at or after `challengeDeadline` via
+`expireProposal` (`ExpiryReason.FinalizationWindowElapsed`). Sources must report at least once per
+`evidenceTTL` (policy validation guarantees `evidenceTTL >= challengePeriod`) or their proposals
+cannot finalize.
 
 Example (API health, 3 monitors, policy 2 / 2 / 6000): 2 OFFLINE + 1 HEALTHY → `OFFLINE` passes
 (2 agreeing, 6666 bps), `HEALTHY` fails with `InsufficientQuorum(1, 2)`.
@@ -112,34 +120,47 @@ on the finalize-time set (same `proposalId`), and may revert with `VerifierRejec
 
 ## Proposal lifecycle (normative)
 
-`D = proposedAt + challengePeriod` is the **original deadline**; it never moves.
+The challenge clock **pauses while a proposal is `Challenged`**: `pausedDuration` accumulates
+`now - challengedAt` across dismissals, and the **effective challenge deadline** is
+`D = proposedAt + challengePeriod + pausedDuration`. The post-deadline finalization grace is
+capped at `grace = min(evidenceTTL, 1 hours)` (`_MAX_FINALIZE_GRACE = 3600` seconds).
 
 ```
             challenge (stakeholder, not the resolver, once per stakeholder, now < D)
   Pending ───────────────────────────────────────────────▶ Challenged
      │  ▲                                                     │
-     │  └──── dismissChallenge, now <= resolveBy ─────────────┤  (challengeDeadline = max(challengeDeadline, now),
-     │                                                         │   expiresAt = challengeDeadline + evidenceTTL)
+     │  └──── dismissChallenge, now <= resolveBy ─────────────┤  (pausedDuration += now - challengedAt,
+     │                                                         │   challengeDeadline = max(D, now),
+     │                                                         │   expiresAt = challengeDeadline + grace)
      │        upholdChallenge,  now <= resolveBy ─────────────▶ Rejected
      │        expireProposal,   now >  resolveBy ─────────────▶ Expired(ResolverTimeout)
      │
      ├── finalize, challengeDeadline <= now <= expiresAt, evidence re-check passes ─▶ Finalized
      ├── expireProposal, now > expiresAt ─────────────────────▶ Expired(FinalizationWindowElapsed)
+     ├── expireProposal, now >= challengeDeadline & agg fails ▶ Expired(FinalizationWindowElapsed)
      └── expireProposal, version or policy moved (also from Challenged) ─▶ Expired(Superseded)
 ```
 
-- Initially `challengeDeadline = D` and `expiresAt = D + evidenceTTL`;
+- Initially `pausedDuration = 0`, `challengeDeadline = proposedAt + challengePeriod`, and
+  `expiresAt = challengeDeadline + min(evidenceTTL, 1 hours)`.
   `resolveBy = challengedAt + resolutionTimeout`, where `challengedAt` is the **latest** challenge.
-- A dismissal never shortens the window: before `D` it leaves both deadlines unchanged, after `D` it
-  moves `challengeDeadline` to the dismissal time. After a dismissal, any stakeholder that has not
-  challenged this proposal yet may still challenge while `now < D`. The same stakeholder challenging
-  twice reverts `AlreadyChallenged`.
-- Worst-case delay: no challenge is accepted at or after `D`, so the last resolution happens by
-  `D + resolutionTimeout`, and finalization is possible by `proposedAt + challengePeriod + resolutionTimeout`
-  (or the proposal expires with `ResolverTimeout`).
+- Pausing the clock guarantees every honest stakeholder the full `challengePeriod` of `Pending`
+  time, even if allied keys submit junk challenges that take the resolver up to `resolutionTimeout`
+  to dismiss. After a dismissal, any stakeholder that has not challenged this proposal yet may
+  still challenge while `now < D`. The same stakeholder challenging twice reverts `AlreadyChallenged`.
+- Worst-case delay: each challenge can pause the clock for at most `resolutionTimeout` seconds
+  (after which `expireProposal` closes the proposal with `ResolverTimeout`). For a fixed stakeholder
+  set of `K` eligible challengers (`K <= 17`: the subject creator plus up to 16 active source
+  signers, excluding the resolver), finalization is delayed by at most
+  `challengePeriod + K * resolutionTimeout` after proposing (creator-initiated signer rotations are
+  trusted under the subject trust model, as the creator already holds deactivation and migration vetoes).
 - `finalize` also requires the subject to be active, the proposal not superseded
   (`subjectVersion`, `fromState` and `policyId` still current), and the evidence re-check to pass;
   otherwise it reverts. A superseded proposal can be expired.
+- A `Pending` proposal at or after `challengeDeadline` whose finalize-time evidence re-aggregation
+  currently fails can be closed immediately by anyone via `expireProposal` (reusing
+  `ExpiryReason.FinalizationWindowElapsed`), preventing dormant proposals from finalizing later on
+  brand-new evidence with a 0-second challenge window.
 - Several proposals may be pending for one subject. The first to finalize bumps `version`; the rest
   can never finalize (`StaleProposal`) and can be expired as `Superseded`.
 - `proposalId = keccak256(abi.encode(chainid, engine, subjectId, policyId, subjectVersion, fromState, toState, evidenceRoot))`.
@@ -192,12 +213,12 @@ Replay protection rests on:
 |---|---|---|
 | `MAX_STATES_PER_SCHEMA() → uint256` | view | 32. |
 | `MAX_SOURCES_PER_SUBJECT() → uint256` | view | 16. Total sourceIds ever configured per subject. |
-| `MAX_DURATION() → uint256` | view | 30 days; cap for TTL, challenge period, resolution timeout. The 60 s minimum challenge period is a private constant. |
+| `MAX_DURATION() → uint256` | view | 30 days; cap for TTL, challenge period, resolution timeout. The 60 s minimum window (`_MIN_WINDOW`, applied to `challengePeriod` and `resolutionTimeout`) is a private constant. |
 | `owner() / pendingOwner() → address` | view | |
 | `transferOwnership(address newOwner)` | owner | Starts two-step transfer; `address(0)` cancels. |
 | `acceptOwnership()` | pending owner | Completes transfer. |
 | `registerSchema(bytes32 schemaId, bytes32[] stateIds, bytes32 initialState_)` | owner | 1–32 unique non-zero states; `initialState_` must be one of them. |
-| `registerPolicy(bytes32 policyId, PolicyConfig config)` | owner | Validates `1 <= minAgreeing <= minParticipants <= 16`, `5000 < minAgreementBps <= 10000`, `minParticipationBps <= 10000`, `60 <= challengePeriod <= 30 days`, `challengePeriod <= evidenceTTL <= 30 days`, `1 <= resolutionTimeout <= 30 days`, resolver non-zero, verifier zero or a contract (else `InvalidPolicy` / `ZeroAddress`). Non-zero `previousPolicyId` → same schema, no existing successor, `version = prev + 1`. |
+| `registerPolicy(bytes32 policyId, PolicyConfig config)` | owner | Validates `1 <= minAgreeing <= minParticipants <= 16`, `5000 < minAgreementBps <= 10000`, `minParticipationBps <= 10000`, `60 <= challengePeriod <= 30 days`, `challengePeriod <= evidenceTTL <= 30 days`, `60 <= resolutionTimeout <= 30 days`, resolver non-zero, verifier zero or a contract (else `InvalidPolicy` / `ZeroAddress`). Non-zero `previousPolicyId` → same schema, no existing successor, `version = prev + 1`. |
 | `createSubject(bytes32 salt, bytes32 policyId, bytes32 metadataHash) → bytes32 subjectId` | anyone | `subjectId = computeSubjectId(msg.sender, salt)`; schema taken from policy; starts active. |
 | `setSubjectActive(bytes32 subjectId, bool active)` | creator | Inactive subjects accept no evidence, proposals or finalization. |
 | `migrateSubjectPolicy(bytes32 subjectId, bytes32 newPolicyId)` | creator | Same family, strictly higher version. Supersedes proposals made under the previous policy. |
@@ -253,7 +274,7 @@ Replay protection rests on:
 | `domainSeparator() → bytes32` | view | Cached; recomputed on chain-id change. |
 | `eip712Domain() → (bytes1, string, string, uint256, address, bytes32, uint256[])` | view | EIP-5267; fields `0x0f`. |
 | `hashEvidence(subjectId, sourceId, evidenceHash, outcome, observedAt, validUntil, nonce) → bytes32` | view | EIP-712 digest to sign. |
-| `submitEvidence(bytes32 subjectId, bytes32 sourceId, bytes32 evidenceHash, bytes32 outcome, uint64 observedAt, uint64 validUntil, uint256 nonce, bytes signature) → bytes32 evidenceId` | anyone (relay) | Checks in order: subject active; `evidenceHash != 0`; `outcome` is a schema state; `createdAt <= observedAt <= now <= validUntil`; `validUntil - observedAt <= policy TTL`; `nonce <= type(uint64).max`; signature. If the `evidenceId` is already recorded, returns it (no state change, no event). Otherwise: `observedAt` strictly newer than the source's latest; signer authorized for `sourceId`. Sets the source's latest pointer. |
+| `submitEvidence(bytes32 subjectId, bytes32 sourceId, bytes32 evidenceHash, bytes32 outcome, uint64 observedAt, uint64 validUntil, uint256 nonce, bytes signature) → bytes32 evidenceId` | anyone (relay) | Checks in order: subject active; `evidenceHash != 0`; `outcome` is a schema state; `nonce <= type(uint64).max`; signature well-formed; signer authorized for `sourceId`. If the `evidenceId` is already recorded, returns it (no state change, no event — even past `validUntil` or after a TTL-shortening migration). Otherwise: `createdAt <= observedAt <= now <= validUntil`; `validUntil - observedAt <= policy TTL`; `observedAt` strictly newer than the source's latest. Sets the source's latest pointer. |
 | `getEvidence(bytes32 evidenceId) → EvidenceRecord` | view | Zeroed if unknown. |
 | `latestEvidenceId(bytes32 subjectId, bytes32 sourceId) → bytes32` | view | |
 | `getLatestEvidence(bytes32 subjectId, bytes32 sourceId) → (bytes32 evidenceId, EvidenceRecord record)` | view | Used by the engine. |
@@ -281,7 +302,7 @@ Replay protection rests on:
 | `enum ProposalStatus` | `None(0), Pending(1), Challenged(2), Finalized(3), Rejected(4), Expired(5)` |
 | `enum ExpiryReason` | `None(0), Superseded(1), FinalizationWindowElapsed(2), ResolverTimeout(3)` |
 | `struct StateRecord` | `bytes32 currentState, uint64 version, uint64 lastTransitionAt, bool initialized, bytes32 lastTransitionId` |
-| `struct Proposal` | `bytes32 subjectId, bytes32 policyId, bytes32 fromState, bytes32 toState, bytes32 evidenceRoot, uint64 subjectVersion, uint64 proposedAt, uint64 challengeDeadline, uint64 expiresAt, address proposer, uint64 challengedAt, ProposalStatus status, uint8 participants, uint8 agreeing` — propose-time snapshot; `challengedAt` = latest challenge; original challenge deadline = `proposedAt + policy.challengePeriod` |
+| `struct Proposal` | `bytes32 subjectId, bytes32 policyId, bytes32 fromState, bytes32 toState, bytes32 evidenceRoot, uint64 subjectVersion, uint64 proposedAt, uint64 challengeDeadline, uint64 expiresAt, address proposer, uint64 challengedAt, ProposalStatus status, uint8 participants, uint8 agreeing` — propose-time snapshot; `challengedAt` = latest challenge; effective challenge deadline = `proposedAt + policy.challengePeriod + pausedDuration`; `expiresAt = challengeDeadline + min(evidenceTTL, 1 hours)` |
 
 ### Functions
 
@@ -291,11 +312,11 @@ Replay protection rests on:
 | `registry() → IArkRegistry`, `evidence() → IArkEvidence` | view | |
 | `initializeSubject(bytes32 subjectId)` | anyone | Idempotent; emits `StateInitialized` once. Done implicitly by the first proposal. |
 | `proposeTransition(bytes32 subjectId, bytes32 toState) → bytes32 proposalId` | anyone | Applies the aggregation rule, then the optional verifier. |
-| `challenge(bytes32 proposalId, bytes32 reasonHash)` | creator, active source signer; never the policy resolver | Proposal Pending, `now < proposedAt + challengePeriod` (original deadline, else `ChallengeWindowClosed(originalDeadline)`), once per stakeholder per proposal (`AlreadyChallenged`), `reasonHash != 0`. |
+| `challenge(bytes32 proposalId, bytes32 reasonHash)` | creator, active source signer; never the policy resolver | Proposal Pending, `now < proposedAt + challengePeriod + pausedDuration` (effective deadline, else `ChallengeWindowClosed(effectiveDeadline)`), once per stakeholder per proposal (`AlreadyChallenged`), `reasonHash != 0`. |
 | `upholdChallenge(bytes32 proposalId)` | policy resolver | Challenged → Rejected (terminal). Only while `now <= resolveBy`. Uses the resolver of the proposal's policy. |
-| `dismissChallenge(bytes32 proposalId)` | policy resolver | Challenged → Pending; `challengeDeadline = max(challengeDeadline, now)`, `expiresAt = challengeDeadline + evidenceTTL`. Only while `now <= resolveBy`. |
+| `dismissChallenge(bytes32 proposalId)` | policy resolver | Challenged → Pending; adds `now - challengedAt` to `pausedDuration`, sets `challengeDeadline = max(proposedAt + challengePeriod + pausedDuration, now)`, `expiresAt = challengeDeadline + min(evidenceTTL, 1 hours)`. Only while `now <= resolveBy`. |
 | `finalize(bytes32 proposalId)` | anyone | `challengeDeadline <= now <= expiresAt`, subject active, not superseded, evidence re-check passes (threshold errors), verifier re-called if the evidence root changed. Bumps `version`. |
-| `expireProposal(bytes32 proposalId)` | anyone | Pending/Challenged → Expired with the first matching reason: Superseded, FinalizationWindowElapsed, ResolverTimeout. Reverts `ProposalNotExpirable` otherwise. |
+| `expireProposal(bytes32 proposalId)` | anyone | Pending/Challenged → Expired with the first matching reason: Superseded; FinalizationWindowElapsed (Pending and `now > expiresAt`, or `now >= challengeDeadline` and re-aggregation fails); ResolverTimeout (Challenged and `now > resolveBy`). Reverts `ProposalNotExpirable` otherwise. |
 | `getState(bytes32 subjectId) → StateRecord` | view | Uninitialized subject: initial state, version 0, `initialized = false`. Unknown subject: `SubjectNotFound`. **Only finalized state is ever returned.** |
 | `getProposal(bytes32 proposalId) → Proposal` | view | Zeroed (`status = None`) if unknown. |
 
@@ -319,7 +340,7 @@ Replay protection rests on:
 `InsufficientAgreement(uint256 agreeing, uint256 participants, uint256 requiredBps)`, `ProposalAlreadyExists(bytes32)`,
 `InsufficientGasForVerifier(uint256 available, uint256 required)`, `VerifierRejected(address verifier)`,
 `InvalidProposalStatus(bytes32 proposalId, ProposalStatus status)`, `InvalidReasonHash()`, `UnauthorizedChallenger(address)`,
-`AlreadyChallenged(bytes32)` (same stakeholder twice), `ChallengeWindowClosed(uint64 challengeDeadline)` (original deadline), `UnauthorizedResolver(address)`,
+`AlreadyChallenged(bytes32)` (same stakeholder twice), `ChallengeWindowClosed(uint64 challengeDeadline)` (effective paused-clock deadline), `UnauthorizedResolver(address)`,
 `ResolutionWindowClosed(uint64 resolveBy)`, `ChallengeWindowActive(uint64 challengeDeadline)`,
 `FinalizationWindowElapsed(uint64 expiresAt)`, `StaleProposal(bytes32)`, `ProposalNotExpirable(bytes32)`.
 
@@ -356,11 +377,22 @@ non-bool return yields `VerifierRejected(verifier)`.
 |---|---|---|
 | States per schema | 32 | `registerSchema` loop |
 | Sources per subject | 16 | `configureSource`, `getSubjectSources`, `proposeTransition` and `finalize` loops (+ 16×16 signer dedupe) |
-| Durations | ≤ 30 days | TTL, challenge period, resolution timeout; challenge period ≥ 60 s; TTL ≥ challenge period |
+| Durations | ≤ 30 days | TTL, challenge period, resolution timeout; challenge period ≥ 60 s; resolution timeout ≥ 60 s; TTL ≥ challenge period; finalization grace `expiresAt - challengeDeadline` ≤ 1 hour (`min(evidenceTTL, 3600)`) |
 | Verifier gas | 150 000 | `proposeTransition`, `finalize` (changed evidence set only) |
 | Worst-case `proposeTransition` (16 sources, isolated tx) | ≈ 712k gas | `test_proposeTransition_maxSourcesGas` with `--isolate` |
 | `finalize` (16 sources, unchanged set, no verifier) | ≈ 540k gas | `test_finalize_maxSourcesGas` with `--isolate` |
 | `finalize` (16 sources, changed set, verifier burning 140k) | ≈ 691k gas | `test_finalize_maxSourcesGas_changedSetWithVerifier` with `--isolate` |
+
+## Indexer and integration notes (ABI v1)
+
+Non-breaking details frozen in ABI v1 that indexers, SDKs, and custom verifiers should account for:
+
+- **Error bps parameter width:** `InsufficientParticipationShare(uint256, uint256, uint16)` encodes its threshold as `uint16`, whereas `InsufficientAgreement(uint256, uint256, uint256)` encodes it as `uint256`.
+- **Struct vs. event field order:** `Proposal` stores `(uint8 participants, uint8 agreeing)`, whereas `TransitionProposed` and `StateTransitioned` emit `(uint8 agreeing, uint8 participants)`. Decode by field name rather than position.
+- **Private state and constants:** `_challengers`, `_pausedDuration`, `_MAX_FINALIZE_GRACE` (1 hour), and `_MIN_WINDOW` (60 s) have no public getters in ABI v1. Frontends checking whether a stakeholder already challenged a proposal should replay `TransitionChallenged` logs or simulate `challenge()`.
+- **Pairing challenge and resolution logs:** A proposal can emit multiple `TransitionChallenged` / `ChallengeResolved` pairs. `ChallengeResolved` does not carry `challenger`, but at most one challenge is active at a time, so log order uniquely pairs each `ChallengeResolved` with the immediately preceding `TransitionChallenged`. `challenge`, `upholdChallenge`, and `dismissChallenge` do not check `_isSuperseded`, so they may emit logs on an already-superseded proposal until `expireProposal` closes it (`finalize` still reverts `StaleProposal`).
+- **Zero-slack boundary (`evidenceTTL == challengePeriod`):** Valid at registration, but unless evidence submission and `proposeTransition` land in the same second with full TTL and `finalize` lands at exact `challengeDeadline`, sources must re-attest during the challenge window for `finalize` to succeed.
+- **Verifier `getProposal` visibility:** During `proposeTransition`, `_callVerifier` executes before `_proposals[proposalId]` is written (`getProposal(proposalId).status == None`). During `finalize` (on a changed evidence set), `getProposal(proposalId).status == Pending`. Custom verifiers must not assume `getProposal` is populated on the first call.
 
 ## Appendix: selectors and topics
 

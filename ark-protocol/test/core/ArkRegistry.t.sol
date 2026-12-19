@@ -189,6 +189,15 @@ contract ArkRegistryTest is ArkTestBase {
         c.resolutionTimeout = 0;
         _expectInvalidPolicy(p, c);
         c = _config(2, 2, 6_000);
+        c.resolutionTimeout = 1;
+        _expectInvalidPolicy(p, c);
+        c = _config(2, 2, 6_000);
+        c.resolutionTimeout = 59; // below the 60 s minimum
+        _expectInvalidPolicy(p, c);
+        c = _config(2, 2, 6_000);
+        c.resolutionTimeout = uint32(30 days + 1);
+        _expectInvalidPolicy(p, c);
+        c = _config(2, 2, 6_000);
         c.verifier = makeAddr("eoa-verifier");
         _expectInvalidPolicy(p, c);
 
@@ -203,18 +212,24 @@ contract ArkRegistryTest is ArkTestBase {
         assertEq(registry.getPolicy(p).verifier, c.verifier);
     }
 
-    /// Boundaries: challengePeriod == 60, evidenceTTL == challengePeriod and
-    /// minParticipationBps == 10_000 are all accepted and stored.
+    /// Boundaries: challengePeriod == 60, evidenceTTL == challengePeriod, resolutionTimeout == 60
+    /// (and MAX_DURATION), and minParticipationBps == 10_000 are all accepted and stored.
     function test_registerPolicy_boundariesAccepted() public {
         IArkRegistry.PolicyConfig memory c = _config(2, 2, 6_000);
         c.challengePeriod = 60;
         c.evidenceTTL = 60;
+        c.resolutionTimeout = 60;
         c.minParticipationBps = 10_000;
         registry.registerPolicy(keccak256("EDGE"), c);
         IArkRegistry.Policy memory stored = registry.getPolicy(keccak256("EDGE"));
         assertEq(stored.challengePeriod, 60);
         assertEq(stored.evidenceTTL, 60);
+        assertEq(stored.resolutionTimeout, 60);
         assertEq(stored.minParticipationBps, 10_000);
+
+        c.resolutionTimeout = uint32(30 days);
+        registry.registerPolicy(keccak256("EDGE-MAX-RES"), c);
+        assertEq(registry.getPolicy(keccak256("EDGE-MAX-RES")).resolutionTimeout, uint32(30 days));
     }
 
     function _expectInvalidPolicy(bytes32 policyId, IArkRegistry.PolicyConfig memory c) private {

@@ -46,7 +46,7 @@ interface IArkRegistry {
     ///        `challengePeriod`, so evidence can still be fresh when the proposal finalizes.
     /// @param challengePeriod Seconds a proposal stays challengeable before it can finalize; at
     ///        least 60.
-    /// @param resolutionTimeout Seconds the resolver has to resolve a challenge.
+    /// @param resolutionTimeout Seconds the resolver has to resolve a challenge; at least 60.
     /// @param verifier Optional external verifier (address(0) for none).
     /// @param resolver Address allowed to resolve challenges.
     struct Policy {

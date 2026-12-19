@@ -3,6 +3,7 @@ pragma solidity 0.8.24;
 
 import {ArkTestBase} from "./ArkTestBase.sol";
 import {ArkEvidence} from "../../src/ArkEvidence.sol";
+import {IArkRegistry} from "../../src/interfaces/IArkRegistry.sol";
 import {IArkEvidence} from "../../src/interfaces/IArkEvidence.sol";
 
 contract ArkEvidenceTest is ArkTestBase {
@@ -135,6 +136,67 @@ contract ArkEvidenceTest is ArkTestBase {
         assertEq(evidence.submitEvidence(subject, SOURCE_A, h, OFFLINE, t, t + 60, 0, sig), id);
         assertEq(vm.getRecordedLogs().length, 0);
         assertEq(evidence.latestEvidenceId(subject, SOURCE_A), id);
+    }
+
+    /// Replaying an already-recorded item stays idempotent after `validUntil` passes and after a
+    /// policy migration that shortens `evidenceTTL`.
+    function test_replay_idempotentPastValidUntilAndShorteningMigration() public {
+        uint64 t = _now();
+        bytes32 h = keccak256("p-idemp");
+        bytes memory sig = _signEvidence(keyA, subject, SOURCE_A, h, OFFLINE, t, t + 90, 42);
+        bytes32 id = evidence.submitEvidence(subject, SOURCE_A, h, OFFLINE, t, t + 90, 42, sig);
+
+        // Case 1: policy migrates to shorter TTL (60s < span 90s).
+        uint256 snap = vm.snapshotState();
+        IArkRegistry.PolicyConfig memory v2 = _config(2, 2, 6_000);
+        v2.previousPolicyId = POLICY;
+        v2.evidenceTTL = 60;
+        bytes32 v2Id = keccak256("EVID-SHORT-TTL");
+        registry.registerPolicy(v2Id, v2);
+        vm.prank(creator);
+        registry.migrateSubjectPolicy(subject, v2Id);
+        vm.recordLogs();
+        assertEq(evidence.submitEvidence(subject, SOURCE_A, h, OFFLINE, t, t + 90, 42, sig), id);
+        assertEq(vm.getRecordedLogs().length, 0);
+        vm.revertToState(snap);
+
+        // Case 2: past `validUntil`.
+        _warp(t + 91);
+        vm.recordLogs();
+        assertEq(evidence.submitEvidence(subject, SOURCE_A, h, OFFLINE, t, t + 90, 42, sig), id);
+        assertEq(vm.getRecordedLogs().length, 0);
+    }
+
+    /// Idempotent short-circuit still requires an active subject, a valid signature, and a
+    /// currently authorized signer: unsigned, unauthorized, or revoked callers cannot short-circuit.
+    function test_replay_requiresAuthorizedValidSignature() public {
+        uint64 t = _now();
+        bytes32 h = keccak256("p-auth");
+        bytes memory sig = _signEvidence(keyA, subject, SOURCE_A, h, OFFLINE, t, t + 60, 1);
+        evidence.submitEvidence(subject, SOURCE_A, h, OFFLINE, t, t + 60, 1, sig);
+
+        // Unsigned / wrong-length call cannot probe or short-circuit.
+        vm.expectRevert(abi.encodeWithSelector(IArkEvidence.InvalidSignatureLength.selector, 0));
+        evidence.submitEvidence(subject, SOURCE_A, h, OFFLINE, t, t + 60, 1, "");
+
+        // Signature from an unauthorized key reverts UnauthorizedSource.
+        bytes memory badSig = _signEvidence(keyD, subject, SOURCE_A, h, OFFLINE, t, t + 60, 1);
+        vm.expectRevert(abi.encodeWithSelector(IArkEvidence.UnauthorizedSource.selector, SOURCE_A, signerD));
+        evidence.submitEvidence(subject, SOURCE_A, h, OFFLINE, t, t + 60, 1, badSig);
+
+        // Deactivating the source revokes the short-circuit for that signer.
+        uint256 snap = vm.snapshotState();
+        vm.prank(creator);
+        registry.configureSource(subject, SOURCE_A, signerA, false);
+        vm.expectRevert(abi.encodeWithSelector(IArkEvidence.UnauthorizedSource.selector, SOURCE_A, signerA));
+        evidence.submitEvidence(subject, SOURCE_A, h, OFFLINE, t, t + 60, 1, sig);
+        vm.revertToState(snap);
+
+        // Deactivating the subject reverts SubjectNotActive.
+        vm.prank(creator);
+        registry.setSubjectActive(subject, false);
+        vm.expectRevert(abi.encodeWithSelector(IArkEvidence.SubjectNotActive.selector, subject));
+        evidence.submitEvidence(subject, SOURCE_A, h, OFFLINE, t, t + 60, 1, sig);
     }
 
     /// Replaying a superseded item cannot roll the source back: the latest pointer stays on the
