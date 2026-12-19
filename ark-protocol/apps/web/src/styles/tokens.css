@@ -1,0 +1,12 @@
+:root {
+  --paper: #EDE9E0;
+  --ink: #111515;
+  --ink2: #2A3030;
+  --mut: #4A5251;
+  --line: rgba(17, 21, 21, 0.14);
+  --glass: rgba(246, 243, 236, 0.72);
+  --ok: #0E6B4E;
+  --off: #B23A12;
+  --amb: #8A5300;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+}
