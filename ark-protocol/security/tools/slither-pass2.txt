@@ -1,0 +1,81 @@
+# uvx --from slither-analyzer slither . --exclude-dependencies --filter-paths "lib/|test/|script/|security/"
+# run on 4dba7fb + security/ changes (src/ identical to 4dba7fb); exit code 255 = findings reported
+'forge clean' running (wd: <worktree>)
+'forge config --json' running
+'forge build --build-info --deny never --skip ./test/** ./script/** --force' running (wd: <worktree>)
+INFO:Detectors:
+Detector: shadowing-local
+IArkRegistry.registerSchema(bytes32,bytes32[],bytes32).initialState (src/interfaces/IArkRegistry.sol#148) shadows:
+	- IArkRegistry.initialState(bytes32) (src/interfaces/IArkRegistry.sol#160) (function)
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#local-variable-shadowing
+INFO:Detectors:
+Detector: missing-zero-check
+ArkHub.transferOwnership(address).newOwner (src/ArkHub.sol#46) lacks a zero-check on :
+		- pendingOwner = newOwner (src/ArkHub.sol#47)
+ArkRegistry.transferOwnership(address).newOwner (src/ArkRegistry.sol#51) lacks a zero-check on :
+		- pendingOwner = newOwner (src/ArkRegistry.sol#52)
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#missing-zero-address-validation
+INFO:Detectors:
+Detector: calls-loop
+ArkStateEngine._collectEvidence(bytes32,bytes32,uint64,uint256) (src/ArkStateEngine.sol#267-310) has external calls inside a loop: (evidenceId,item) = evidence.getLatestEvidence(subjectId,source.sourceId) (src/ArkStateEngine.sol#282-286)
+	Calls stack containing the loop:
+		ArkStateEngine.proposeTransition(bytes32,bytes32)
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation/#calls-inside-a-loop
+INFO:Detectors:
+Detector: timestamp
+ArkEvidence._checkWindow(IArkRegistry.Subject,uint64,uint64) (src/ArkEvidence.sol#160-168) uses timestamp for comparisons
+	Dangerous comparisons:
+	- observedAt < subject.createdAt || observedAt > block.timestamp || validUntil < block.timestamp (src/ArkEvidence.sol#162)
+ArkStateEngine.challenge(bytes32,bytes32) (src/ArkStateEngine.sol#136-155) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp >= proposal.challengeDeadline (src/ArkStateEngine.sol#142)
+ArkStateEngine.resolveChallenge(bytes32,bool) (src/ArkStateEngine.sol#161-181) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp > resolveBy (src/ArkStateEngine.sol#168)
+ArkStateEngine.finalize(bytes32) (src/ArkStateEngine.sol#185-208) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < proposal.challengeDeadline (src/ArkStateEngine.sol#189)
+	- block.timestamp > proposal.expiresAt (src/ArkStateEngine.sol#191)
+ArkStateEngine.expireProposal(bytes32) (src/ArkStateEngine.sol#213-237) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp <= proposal.expiresAt (src/ArkStateEngine.sol#226)
+	- block.timestamp <= resolveBy (src/ArkStateEngine.sol#231)
+ArkStateEngine._collectEvidence(bytes32,bytes32,uint64,uint256) (src/ArkStateEngine.sol#267-310) uses timestamp for comparisons
+	Dangerous comparisons:
+	- item.validUntil < block.timestamp || item.validUntil - item.observedAt > ttl (src/ArkStateEngine.sol#290)
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#block-timestamp
+INFO:Detectors:
+Detector: assembly
+ArkEvidence._recover(bytes32,bytes) (src/ArkEvidence.sol#174-188) uses assembly
+	- INLINE ASM (src/ArkEvidence.sol#179-183)
+ArkStateEngine._collectEvidence(bytes32,bytes32,uint64,uint256) (src/ArkStateEngine.sol#267-310) uses assembly
+	- INLINE ASM (src/ArkStateEngine.sol#307-309)
+ArkStateEngine._callVerifier(address,bytes32,bytes32,bytes32,bytes32,bytes32[]) (src/ArkStateEngine.sol#324-352) uses assembly
+	- INLINE ASM (src/ArkStateEngine.sol#345-350)
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#assembly-usage
+INFO:Detectors:
+Detector: pragma
+2 different versions of Solidity are used:
+	- Version constraint 0.8.24 is used by:
+		-0.8.24 (src/ArkEvidence.sol#2)
+		-0.8.24 (src/ArkHub.sol#2)
+		-0.8.24 (src/ArkRegistry.sol#2)
+		-0.8.24 (src/ArkStateEngine.sol#2)
+	- Version constraint ^0.8.24 is used by:
+		-^0.8.24 (src/interfaces/IArkEvidence.sol#2)
+		-^0.8.24 (src/interfaces/IArkHub.sol#2)
+		-^0.8.24 (src/interfaces/IArkRegistry.sol#2)
+		-^0.8.24 (src/interfaces/IArkStateEngine.sol#2)
+		-^0.8.24 (src/interfaces/IArkVerifier.sol#2)
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#different-pragma-directives-are-used
+INFO:Detectors:
+Detector: naming-convention
+Function IArkEvidence.EVIDENCE_TYPEHASH() (src/interfaces/IArkEvidence.sol#53) is not in mixedCase
+Function IArkHub.PROTOCOL_VERSION() (src/interfaces/IArkHub.sol#14) is not in mixedCase
+Function IArkRegistry.MAX_STATES_PER_SCHEMA() (src/interfaces/IArkRegistry.sol#139) is not in mixedCase
+Function IArkRegistry.MAX_SOURCES_PER_SUBJECT() (src/interfaces/IArkRegistry.sol#140) is not in mixedCase
+Function IArkRegistry.MAX_DURATION() (src/interfaces/IArkRegistry.sol#141) is not in mixedCase
+Function IArkStateEngine.VERIFIER_GAS_LIMIT() (src/interfaces/IArkStateEngine.sol#138) is not in mixedCase
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#conformance-to-solidity-naming-conventions
+INFO:Slither:. analyzed (9 contracts with 102 detectors), 20 result(s) found
+exit 255
