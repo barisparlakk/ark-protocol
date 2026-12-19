@@ -27,7 +27,8 @@ contract SetupDemo is Script {
     bytes32 public constant POLICY_ID = keccak256("API_HEALTH_V1/policy/v1");
     uint16 public constant MIN_EVIDENCE = 2;
     uint16 public constant MIN_SOURCES = 2;
-    uint16 public constant MIN_AGREEMENT_BPS = 6_667; // 2 of 3 monitors
+    // Agreement check is `matching * 10_000 >= submitted * bps`: 2 of 3 needs bps <= 6_666 (20_000 >= 19_998).
+    uint16 public constant MIN_AGREEMENT_BPS = 6_666;
     uint32 public constant EVIDENCE_TTL = 300; // seconds
     uint32 public constant CHALLENGE_PERIOD = 120; // seconds
 
