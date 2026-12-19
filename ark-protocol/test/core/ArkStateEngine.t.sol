@@ -426,6 +426,29 @@ contract ArkStateEngineTest is ArkTestBase {
         engine.expireProposal(missing);
     }
 
+    /// Worst case: MAX_SOURCES_PER_SUBJECT (16) sources, all with fresh evidence.
+    function test_proposeTransition_maxSourcesGas() public {
+        _submit(keyA, SOURCE_A, OFFLINE);
+        _submit(keyB, SOURCE_B, OFFLINE);
+        _submit(keyC, SOURCE_C, OFFLINE);
+        for (uint256 i = 3; i < 16; ++i) {
+            uint256 key = 0x1000 + i;
+            bytes32 sourceId = bytes32(i);
+            vm.prank(creator);
+            registry.configureSource(subject, sourceId, vm.addr(key), true);
+        }
+        _skip(1);
+        for (uint256 i = 3; i < 16; ++i) {
+            _submit(0x1000 + i, bytes32(i), OFFLINE);
+        }
+        uint256 before = gasleft();
+        bytes32 id = engine.proposeTransition(subject, OFFLINE);
+        uint256 used = before - gasleft();
+        emit log_named_uint("proposeTransition gas (16 sources)", used);
+        assertEq(_proposal(id).participants, 16);
+        assertLt(used, 1_000_000);
+    }
+
     function test_inactiveSubject_blocksProposeAndFinalize() public {
         bytes32 id = _proposeWithTwo(OFFLINE);
         vm.prank(creator);
