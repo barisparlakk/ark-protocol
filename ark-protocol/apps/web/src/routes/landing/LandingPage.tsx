@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { type MouseEvent, useEffect, useMemo, useRef } from 'react';
 import { TR } from '../../i18n/tr';
 import { challengeWindow, ease } from '../../scene/scenario';
 import type { ArkSceneHandle } from '../../scene/types';
 import { Hero } from './Hero';
 import { StorySections } from './StorySections';
+import { TestnetSection } from './TestnetSection';
 import {
   HERO_POSE_NARROW,
   HERO_POSE_WIDE,
@@ -50,6 +51,7 @@ export function LandingPage() {
   const metaRef = useRef<HTMLDivElement | null>(null);
   const phaseRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<ArkSceneHandle | null>(null);
+  const lenisRef = useRef<{ scrollTo: (target: string | HTMLElement) => void } | null>(null);
 
   const sectionRefs = useRef<Array<HTMLElement | null>>([null, null, null, null]);
   const challengeFillRef = useRef<HTMLDivElement | null>(null);
@@ -228,6 +230,7 @@ export function LandingPage() {
           smoothWheel: true,
           syncTouch: false,
         });
+        lenisRef.current = lenis;
         lenis.on('scroll', ScrollTrigger.update);
         tickerCb = (time: number) => {
           lenis?.raf(time * 1000);
@@ -263,6 +266,7 @@ export function LandingPage() {
           gsap.ticker.remove(tickerCb);
         }
         lenis?.destroy();
+        lenisRef.current = null;
       };
     };
 
@@ -279,8 +283,16 @@ export function LandingPage() {
     };
   }, [debugMode]);
 
-  const handleRestart = () => {
-    sceneRef.current?.restart();
+  const handleDemoClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    const target = document.getElementById('demo');
+    if (!target) return;
+    event.preventDefault();
+    if (lenisRef.current) {
+      lenisRef.current.scrollTo(target);
+      return;
+    }
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth' });
   };
 
   return (
@@ -324,7 +336,7 @@ export function LandingPage() {
       </div>
 
       <main className="flow">
-        <Hero onRestart={handleRestart} />
+        <Hero onDemoClick={handleDemoClick} />
         <StorySections
           sectionRefs={sectionRefs}
           challengeFillRef={challengeFillRef}
@@ -333,6 +345,7 @@ export function LandingPage() {
           initialT={initialStoryT}
           revealImmediately={debugMode.kind === 'story'}
         />
+        <TestnetSection />
       </main>
     </div>
   );

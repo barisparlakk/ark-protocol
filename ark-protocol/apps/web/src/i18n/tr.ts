@@ -95,4 +95,12 @@ export const TR = {
       note: 'Örnek işlem. Demoda gerçek işlem hash\'i görünür.',
     },
   },
+  testnet: {
+    eyebrow: 'Monad Testnet · zincir 10143',
+    title: 'Sözleşmeler zincirde canlı.',
+    body: "ARK'ın dört sözleşmesi Monad Testnet'e kuruldu. Her adres gezginde açılır; kanıt, öneri ve kesinleşme olayları bu adreslerden okunur.",
+    openExplorer: 'Gezginde aç ↗',
+    copy: 'Kopyala',
+    copied: 'Kopyalandı',
+  },
 } as const;
