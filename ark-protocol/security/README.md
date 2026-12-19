@@ -25,7 +25,7 @@ Findings are labeled **Verified (PoC)**, **Verified (read)** or **Hypothesis**.
 | `review-pass1.md` | Pass 1: ranked findings with an ABI-impact table, exploit scenarios and remediations |
 | `review-pass2.md` | Pass 2: status of every pass-1 finding on v1, new findings, ABI freeze recommendation |
 | `poc/ArkPass2Base.sol` | Shared fixture (extends `test/core/ArkTestBase.sol`) and PoC verifier contracts |
-| `poc/ArkPass2Regression.t.sol` | 21 regression tests: each fixed pass-1 attack replayed on v1, **expected to fail** |
+| `poc/ArkPass2Regression.t.sol` | 22 regression tests: each fixed pass-1 attack replayed on v1, **expected to fail** |
 | `poc/ArkPass2Findings.t.sol` | 14 PoCs for findings open on v1. Each **passes while the issue exists** |
 | `tools/slither.txt` | Raw Slither output, pass 1 (absolute paths replaced with `<worktree>`) |
 | `tools/slither-pass2.txt` | Raw Slither output, pass 2 |

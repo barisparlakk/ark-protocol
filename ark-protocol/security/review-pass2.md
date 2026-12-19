@@ -14,7 +14,14 @@ PoC suites (run with `FOUNDRY_TEST=security/poc forge test -vvv`):
 
 ## 0. Summary
 
-The hardening pass fixed the pass-1 critical and every pass-1 high finding at the point where it was reported. Free challenge loops, cherry-picked evidence, stale-evidence rollback, propose-time use of revoked keys and subject squatting are all closed, and a regression test proves each one. Most medium and low findings are fixed as well.
+The hardening pass closed every attack path that pass 1 demonstrated with a PoC:
+- free challenge loops (C-01);
+- cherry-picked evidence by omission (H-01);
+- stale-evidence rollback (H-02);
+- propose-time use of revoked keys (H-03);
+- subject squatting (H-04).
+
+A regression test proves each one. C-01, H-02 and H-04 are fully fixed. H-01, H-02b and H-03 are only partially fixed: the remaining parts are the timing lever (N-01) and the absence of any evidence check at finalize. Most medium and low findings are fixed as well.
 
 What remains comes from the new aggregation design itself. The engine takes **one snapshot at propose time** and never looks at the evidence again:
 - **N-01 (High).** The agreement denominator is "fresh evidence right now", and every finalized transition resets it to zero. A colluding minority that reports first after a transition, or while honest evidence has lapsed, gets a proposal through that the full source set would reject a second later.
@@ -22,13 +29,12 @@ What remains comes from the new aggregation design itself. The engine takes **on
 
 Defense against both rests entirely on the gated challenge plus a live resolver, and that path has its own gaps (N-03 to N-06).
 
-**ABI freeze recommendation (section 5): freeze after four changes.**
-1. A finalize-time re-check, with finalize-time counts in `StateTransitioned`.
-2. A `minParticipationBps` policy field.
-3. Per-subject nonces.
-4. `resolveChallenge(bool)` split into two functions.
+**ABI freeze recommendation (section 5): freeze after three breaking changes.**
+1. A `minParticipationBps` policy field.
+2. Drop the global sequential nonce check. The typehash is unchanged.
+3. Split `resolveChallenge(bool)` into two functions.
 
-The rest can land after the freeze without breaking the ABI.
+The most important fix is a re-check of the evidence in `finalize`. It needs no signature change and can land after the freeze, but its behaviour, including whether `finalize` re-calls the verifier, should be decided before testnet.
 
 ---
 
@@ -42,23 +48,23 @@ Status: **Fixed**, **Partially fixed**, **Open**, or **Obsolete** (the code path
 | H-01 proposer cherry-picks evidence | **Partially fixed** | Omission is impossible: the engine reads the latest evidence of every active source (`:267-310`). Choosing *when* to propose is still a lever: see **N-01** | `test_H01_minorityCannotOmitDissent`; A: `test_cherryPicking_dissentCannotBeOmitted`. Open part: `test_N01_minorityWinsTheSnapshotAfterATransition` |
 | H-02 stale evidence rolls state back | **Fixed** | Only the latest evidence per source is reachable (`ArkEvidence.sol:136`, `ArkStateEngine.sol:286`). Floor is `observedAt > lastTransitionAt` (`:288`). The floor cannot be moved early: `initializeSubject` leaves `lastTransitionAt = 0` | `test_H02_staleEvidenceCannotRollBackState`; A: `test_staleEvidence_beforeLastTransitionIgnored`, `test_staleEvidence_sameTimestampBoundary` |
 | H-02b expiry not rechecked at finalize | **Partially fixed** | An unchallenged proposal must finalize by `challengeDeadline + evidenceTTL` (`:108`, `:191`). After a dismissed challenge, `expiresAt = resolvedAt + evidenceTTL` (`:176`), so a proposal can finalize long after its evidence expired. Evidence validity is never rechecked at finalize | `test_H02b_unchallengedFinalizeWindowIsBounded`; A: `test_finalize_expiryBoundaries`. Open part: `test_H02b_dismissalFinalizesAfterEvidenceExpiry` (finalizes >100 s after `validUntil`) |
-| H-03 revoked/rotated source evidence counts | **Partially fixed** | At propose time: current signer (`:287`) and `observedAt > activeSince` (`:288`), and `configureSource` always resets `activeSince` (`ArkRegistry.sol:217-220`). At finalize time: no recheck, so revoking a key after the proposal exists does not stop it | `test_H03_revokedOrRotatedEvidenceNotCountedAtPropose`; A: `test_deactivatedSource_evidenceNotCounted`, `test_rotatedSigner_evidenceNotCounted`. Open part: `test_H03_revocationAfterProposalDoesNotStopFinalize` |
+| H-03 revoked/rotated source evidence counts | **Partially fixed** | At propose time: current signer (`:287`) and `observedAt > activeSince` (`:288`, strict), and `configureSource` always resets `activeSince` (`ArkRegistry.sol:217-220`). At finalize time: no recheck, so revoking a key after the proposal exists does not stop it | `test_H03_revokedOrRotatedEvidenceNotCountedAtPropose`, `test_H03_activeSinceBoundaryIsExclusive`; A: `test_deactivatedSource_evidenceNotCounted`, `test_rotatedSigner_evidenceNotCounted`. Open part: `test_H03_revocationAfterProposalDoesNotStopFinalize` |
 | H-04 subjectId squatting | **Fixed** | `subjectId = keccak256(chainid, registry, creator, salt)` (`ArkRegistry.sol:149`, `:226-228`) | `test_H04_subjectIdCannotBeSquatted`; A: `test_createSubject_cannotBeSquatted` |
 | M-01 zero / very short challenge period | **Partially fixed** | `challengePeriod == 0` rejected (`ArkRegistry.sol:136`). One-second windows and `challengePeriod > evidenceTTL` are still accepted | `test_M01_zeroChallengePeriodRejected`; A: `test_registerPolicy_validation`. Open part: `test_M01_oneSecondWindowsAccepted` |
-| M-02 global sequential nonce | **Open** | `nonces[signer]` is still one sequence across all subjects (`ArkEvidence.sol:116-118`). New stall triggers in v1: an expired `validUntil` (`:162`) and a policy migration to a shorter TTL (`:165-167`). Also note that per-(subject, source) strictly increasing `observedAt` (`:107-111`) already blocks replay, so the global sequence only adds head-of-line blocking | `test_M02_nonceHeadOfLineAcrossSubjects`, `test_M02_expiredItemStallsLaterNonces` |
+| M-02 global sequential nonce | **Open** | `nonces[signer]` is still one sequence across all subjects (`ArkEvidence.sol:116-118`). Any item that cannot land stalls every later item of that signer. Pass 1 showed the inactive-subject trigger; two more: an expired `validUntil` (`:162`, a check already present on `3cf767b`; PoC here) and, new with v1, a creator migrating the subject to a policy with a shorter TTL (`:165-167`; Verified (read), no PoC). On v1, per-(subject, source) strictly increasing `observedAt` (`:107-111`) already blocks replay, so the global sequence adds only head-of-line blocking (see section 5, B2) | `test_M02_nonceHeadOfLineAcrossSubjects`, `test_M02_expiredItemStallsLaterNonces` |
 | M-03 front-run reverts atomic bundles | **Open (impact reduced)** | A duplicate relay reverts with `StaleObservation` (`ArkEvidence.sol:110`). `proposeTransition` no longer takes evidence ids, so submit-and-propose bundles are no longer needed | `test_M03_duplicateRelayReverts` |
 | M-04 finalize ignores `subject.active` | **Fixed** | `ArkStateEngine.sol:195`. Note: reactivation revives pending proposals (Info N-12) | `test_M04_finalizeRequiresActiveSubject`; A: `test_inactiveSubject_blocksProposeAndFinalize` |
 | M-05 hub owner instant repoint, single-step owner | **Partially fixed** | Two-step ownership (`ArkHub.sol:46-56`). No timelock, and no wiring cross-check in `setModules` (`:31-41`). Mitigated by the documented "pin module addresses" rule | A: `test_ownership_twoStep` (ArkHubTest), `test_setModules` |
 | M-06 verifier not told what is proposed | **Fixed** | `verify(proposalId, subjectId, fromState, toState, evidenceIds)` (`IArkVerifier.sol:9-15`). `policyId` and `subjectVersion` are not passed but the verifier can read them during the staticcall: `registry.getSubject().policyId`, and `engine.getState().version` is already initialized and unchanged | `test_M06_verifierSeesTargetState`; A: `test_verifier_receivesEvidenceSet` |
 | M-07 owner/resolver not rotatable, no migration | **Partially fixed** | Registry two-step owner (`ArkRegistry.sol:51-61`). Resolver rotation through a policy successor plus `migrateSubjectPolicy` (`:176-187`). The subject creator is still non-transferable | `test_M07_ownerAndResolverRotate`; A: `test_policyLineage`, `test_migrateSubjectPolicy` |
-| M-08 events insufficient | **Fixed** | `TransitionProposed` carries proposer, policyId, version and evidenceIds. `EvidenceSubmitted` carries observedAt, validUntil and nonce. `SubjectActiveSet`, `ChallengeResolved(resolver, deadlines)`, `TransitionChallenged(resolveBy)` and registry ownership events all exist (`IArkStateEngine.sol:67-110`, `IArkEvidence.sol:26-36`, `IArkRegistry.sol:89-117`) | A: `test_lifecycle_proposeAndFinalize`, `test_configureSource_storesAndEmits`, `test_setSubjectActive_emits` (all use `expectEmit`) |
+| M-08 events insufficient | **Fixed** | `TransitionProposed` carries proposer, policyId, version and evidenceIds. `EvidenceSubmitted` carries observedAt, validUntil and nonce. `SubjectActiveSet`, `ChallengeResolved(resolver, deadlines)`, `TransitionChallenged(resolveBy)` and registry ownership events all exist (`IArkStateEngine.sol:67-110`, `IArkEvidence.sol:26-36`, `IArkRegistry.sol:89-117`) | A: `test_lifecycle_proposeAndFinalize` (`TransitionProposed`), `test_challenge_emitsAndBlocksFinalize` (`TransitionChallenged`), `test_configureSource_storesAndEmits` (`SourceConfigured`), `test_setSubjectActive_emits` (`SubjectActiveSet`), all with `expectEmit` |
 | M-09 one key, many sourceIds | **Fixed** | Registry signer binding (`ArkRegistry.sol:211-215`), engine dedupe (`ArkStateEngine.sol:292-299`) | `test_M09_signerBoundToOneActiveSource`; A: `test_configureSource_sameSignerTwoSourcesRejected` |
 | L-01 verifier not validated / upgradeable | **Partially fixed** | No-code verifier rejected at registration (`ArkRegistry.sol:139`) and at call time (`ArkStateEngine.sol:337`). Upgradeability remains a registry-owner trust issue. A stored `extcodehash` would **not** help: a proxy's code hash stays the same across upgrades. Accept and document | `test_L01_eoaVerifierRejected` |
 | L-02 unsatisfiable policy, dead `minSources` | **Fixed** | `1 <= minAgreeing <= minParticipants <= 16` (`ArkRegistry.sol:131-132`). `minSources` is gone; all three checks at `ArkStateEngine.sol:78-84` are reachable | `test_L02_unsatisfiablePolicyRejected`; A: `test_registerPolicy_validation` |
 | L-03 verifier return bomb | **Fixed** | Assembly staticcall copies 32 bytes; `returndatasize == 32` is required (`:345-351`). Measured: a 160 KB bomb costs +63,560 gas over a 32-byte `false`, and all of that is the verifier's own memory expansion inside its 150k budget (pass 1: +140,612) | `test_L03_returnBombCostBounded`; A: `test_verifier_returnBomb` |
 | L-04 losing proposals stay Pending | **Fixed** | `expireProposal` with `ExpiryReason.Superseded` (`:213-237`) | `test_L04_supersededProposalClosesOut`; A: `test_concurrentProposals_staleNeverFinalizes` |
 | L-05 module wiring unchecked | **Fixed** (engine) | `ArkStateEngine.sol:43`. The hub still does not cross-check (see M-05) | `test_L05_engineRejectsMiswiredModules`; A: `test_constructor_validatesModules` |
-| L-06 consumer read API lacks context | **Partially fixed** | `StateRecord` has `initialized`, `lastTransitionAt` and `lastTransitionId`. `active` and `policyId` need a registry read; the example consumer shows the pattern | A: `test_consumerSeesStateOnlyAfterFinalization` |
+| L-06 consumer read API lacks context | **Partially fixed** | `StateRecord` has `initialized`, `lastTransitionAt` and `lastTransitionId`. `active` and `policyId` need a registry read. The example consumer (`test/mocks/ArkStateConsumer.sol`) gates on `currentState` only: it does not check freshness, `active` or `policyId`, so it does not yet demonstrate the threat-model checklist | A: `test_consumerSeesStateOnlyAfterFinalization` |
 | L-07 payload availability, no locator | **Open** (accept) | Only `evidenceHash` is committed. Recommendation: keep the ABI and specify off-chain that `evidenceHash` is the content hash and the locator is derived from it | none |
 | L-08 Monad timestamps / finality | **Open** (Hypothesis) | All windows are one-second `block.timestamp` comparisons. See N-14 | none |
 | L-09 source set not enumerable | **Fixed** | `getSource`, `getSubjectSources` and `sourceOfSigner` (`ArkRegistry.sol:260-280`) | `test_L09_sourceSetReadable` |
@@ -111,11 +117,12 @@ Ranked by severity. Each one names its PoC in `ArkPass2Findings.t.sol`.
 
 **Remediation.**
 1. **Re-aggregate at finalize** (no signature change). In `finalize`, re-run `_collectEvidence(subjectId, toState, state.lastTransitionAt, policy.evidenceTTL)` and require the same three thresholds over the *current* snapshot. Dissent reported during the challenge window then blocks the proposal automatically, without a challenge or a resolver. This also fixes N-02, H-02b and the finalize-time part of H-03. It requires sources to report at least once per `challengePeriod` and `evidenceTTL >= challengePeriod`, so add that rule to `_validatePolicyConfig` (M-01). Cost: about one more 16-source loop in `finalize`.
-   - Emit the finalize-time counts. Otherwise indexers see the propose-time counts only. See section 5, B1.
+   - Decide whether `finalize` re-calls the policy verifier on the finalize-time set. The verifier approved the propose-time set only. Recommended: re-call it when the root differs; `finalize` can then also revert with `VerifierRejected` or `InsufficientGasForVerifier`.
+   - Report the finalize-time evidence set. That is additive if it is a new event, breaking if it extends `StateTransitioned`. See section 5, S0.
 2. **Add `minParticipationBps` to the policy** (ABI change): `participants * 10_000 >= activeSources * minParticipationBps`, counting active sources in the same loop, with 0 meaning disabled. This is the only way a policy can say "a majority of the configured sources must have reported", and it covers sources whose heartbeat is slower than the challenge window. Its liveness cost is that silent sources block transitions. The policy author picks the value.
 3. Either way, document that `minParticipants` is the real collusion threshold and that the registry owner should register policies sized to typical source counts.
 
-**ABI:** (1) changes no signatures, but see section 5, B1, for the event. (2) changes `PolicyConfig`, `Policy`, the `registerPolicy` selector and the `PolicyRegistered` topic.
+**ABI:** (1) changes no signatures (section 5, S0). (2) changes `PolicyConfig`, `Policy`, the `registerPolicy` selector and the `PolicyRegistered` topic (section 5, B1).
 
 ### N-02 (Medium): A stale proposal finalizes after its sources flipped, and erases the newer evidence
 **Verified (PoC `test_N02_staleProposalFinalizesAndErasesNewerEvidence`)**
@@ -135,7 +142,7 @@ Ranked by severity. Each one names its PoC in `ArkPass2Findings.t.sol`.
 No key is needed, only timing.
 
 **Remediation:** N-01 remediation 1 (re-aggregate at finalize) fixes this: P1 would fail with `InsufficientQuorum(0, 2)`. Alternatively, cap the finalize window at `challengeDeadline + challengePeriod` rather than `+ evidenceTTL`, which narrows the window but does not close it.
-**ABI:** none (see section 5, B1 for the event).
+**ABI:** none (section 5, S0).
 
 ### N-03 (Medium): The single challenge slot can be pre-empted by an ally of the proposer
 **Verified (PoC `test_N03_alliedChallengePreemptsTheWindow`)**
@@ -212,7 +219,7 @@ The proposer chooses neither the evidence set nor the id. A front-runner can onl
 
 In v0, `resolveDispute(id, upheld = true)` meant "the proposal stands". In v1, `resolveChallenge(id, challengeUpheld = true)` means "reject the proposal". The selector changed, so a stale binary or ABI fails loudly with no fallback; there is no silent inversion on-chain. The hazard is at source level: resolver runbooks, multisig transaction builders, SDK wrappers and humans reading "upheld". A wrong boolean is irreversible: Rejected is terminal and burns the snapshot.
 
-**Remediation:** replace the boolean with two explicit functions, `upholdChallenge(bytes32 proposalId)` (→ Rejected) and `dismissChallenge(bytes32 proposalId)` (→ Pending). Keep the `ChallengeResolved` event as is. See section 5, B4.
+**Remediation:** replace the boolean with two explicit functions, `upholdChallenge(bytes32 proposalId)` (→ Rejected) and `dismissChallenge(bytes32 proposalId)` (→ Pending). Keep the `ChallengeResolved` event as is. See section 5, B3.
 
 ### N-10 (Info): EIP-712 domain caching and chain-id forks
 **Verified (read; A: `test_eip712_chainForkRecomputesSeparator`)**
@@ -283,7 +290,7 @@ Pass 1's `return-bomb` and `low-level-calls` results are gone, consistent with L
 | Dissent arriving after the proposal | Not counted. Only a challenge stops the proposal: N-01, N-02 |
 | Stale/expired sources dropping out of the denominator | Yes, by design. That is the N-01 lever. Remedy: finalize-time re-aggregation and/or `minParticipationBps` |
 | 16-source cap that never shrinks | N-08 (Low) |
-| Boundary at exactly `activeSince` / `lastTransitionAt` | Strict `>` on both, consistent with `docs/interfaces.md`. Verified by A's `test_staleEvidence_sameTimestampBoundary` and by the PoCs here, which `_skip(1)` after each reconfiguration. N-14 is the Monad caveat |
+| Boundary at exactly `activeSince` / `lastTransitionAt` | Strict `>` on both, consistent with `docs/interfaces.md`. Verified by A's `test_staleEvidence_sameTimestampBoundary` (`lastTransitionAt`) and `test_H03_activeSinceBoundaryIsExclusive` (`activeSince`). N-14 is the Monad caveat |
 | Who can NOT challenge | Watchtowers, consumers, proposers, rotated-out signers: N-05 |
 | Resolver absence = veto | Yes. Combined with one source it is a liveness veto: N-04. The resolver alone can veto: N-06 |
 | Migration supersedes pending proposals | Correct choice (blocking migration would hand a stall to proposers). It is a creator veto: N-13 |
@@ -310,23 +317,23 @@ Pass 1's `return-bomb` and `low-level-calls` results are gone, consistent with L
 
 ## 5. ABI freeze recommendation
 
-**Freeze after the breaking changes B1 to B4.** Each is small. None touches the EIP-712 typehash, so no signer changes beyond the nonce lookup.
+**Freeze after the breaking changes B1 to B3.** Each is small. None touches the EIP-712 typehash, so off-chain signers keep signing the same struct.
 
 ### Breaking (decide before the freeze)
 
 | # | Change | Exact signature change | Fixes |
 |---|---|---|---|
-| B1 | Re-aggregate evidence in `finalize` and report what the transition finalized on | `event StateTransitioned(bytes32 indexed subjectId, bytes32 indexed proposalId, address indexed finalizer, bytes32 previousState, bytes32 newState, uint64 version)` → `event StateTransitioned(bytes32 indexed subjectId, bytes32 indexed proposalId, address indexed finalizer, bytes32 previousState, bytes32 newState, uint64 version, bytes32 evidenceRoot, uint8 agreeing, uint8 participants)`. `finalize(bytes32)` keeps its signature and newly reverts with the existing `InsufficientParticipation` / `InsufficientQuorum` / `InsufficientAgreement` errors. Add the policy rule `evidenceTTL >= challengePeriod`. The re-check itself does not change the ABI and could land later; only the event must be decided now | N-01, N-02, H-02b, H-03 (finalize part) |
-| B2 | Participation measured against the active source set | `PolicyConfig` and `Policy` gain `uint16 minParticipationBps` (after `minAgreementBps`; 0 disables, otherwise `participants * 10_000 >= activeSources * minParticipationBps`, at most 10_000). This changes the `registerPolicy` selector (currently `0x615cca83`), the `PolicyRegistered` topic and `getPolicy`'s return | N-01 (slow-heartbeat case) |
-| B3 | Nonces per (signer, subject) | `function nonces(address signer) returns (uint256)` → `function nonces(address signer, bytes32 subjectId) returns (uint256)`; `error InvalidNonce(address signer, uint256 expected, uint256 provided)` → `error InvalidNonce(address signer, bytes32 subjectId, uint256 expected, uint256 provided)`. Typehash unchanged: `nonce` is still `uint256`, now scoped to the subject | M-02 |
-| B4 | Unambiguous resolution | `function resolveChallenge(bytes32 proposalId, bool challengeUpheld)` → `function upholdChallenge(bytes32 proposalId)` (→ Rejected) and `function dismissChallenge(bytes32 proposalId)` (→ Pending). `ChallengeResolved` unchanged | N-09 |
+| B1 | Participation measured against the active source set | `PolicyConfig` and `Policy` gain `uint16 minParticipationBps` (after `minAgreementBps`; 0 disables, otherwise `participants * 10_000 >= activeSources * minParticipationBps`, at most 10_000, with active sources counted in the existing loop). This changes the `registerPolicy` selector (currently `0x615cca83`), the `PolicyRegistered` topic and `getPolicy`'s return | N-01, including the case S0 cannot cover: sources that report less often than once per challenge period |
+| B2 | Drop the global sequential nonce check | Remove `function nonces(address signer) returns (uint256)` and `error InvalidNonce(address signer, uint256 expected, uint256 provided)`. `submitEvidence` and the typehash are unchanged: `nonce` stays in the signed struct as a signer-chosen value with no on-chain ordering. Keep `EvidenceRecord.nonce` as `uint64` and reject larger values with a new `error NonceOutOfRange(uint256 nonce)` (or widen the field to `uint256`, a struct change). Replay stays blocked by strictly increasing `observedAt` per (subject, source) (`ArkEvidence.sol:107-111`) plus the signer/source binding, and an unlandable item then fails alone. *Minimal alternative:* `nonces(address signer, bytes32 subjectId)` plus `InvalidNonce(address signer, bytes32 subjectId, uint256 expected, uint256 provided)` closes only the cross-subject stall (`test_M02_nonceHeadOfLineAcrossSubjects`); the same-subject stall (`test_M02_expiredItemStallsLaterNonces`) remains | M-02 |
+| B3 | Unambiguous resolution | `function resolveChallenge(bytes32 proposalId, bool challengeUpheld)` → `function upholdChallenge(bytes32 proposalId)` (→ Rejected) and `function dismissChallenge(bytes32 proposalId)` (→ Pending). `ChallengeResolved` unchanged | N-09 |
 
-If the lead declines B2, record that `minParticipants` is the collusion threshold and that it is absolute. If the lead declines B1's event change, the finalize re-check can still land later, but indexers will only see propose-time counts.
+If the lead declines B1, record that `minParticipants` is the collusion threshold and that it is absolute. B3 is the lowest priority of the three; declining it is defensible if resolver tooling is written against v1 only.
 
 ### Non-breaking (can land after the freeze, before testnet)
 
 | # | Change | Fixes |
 |---|---|---|
+| S0 | **Re-aggregate evidence in `finalize`** (N-01 remediation 1). Re-run `_collectEvidence` and require the three thresholds over the current snapshot, reverting with the existing `InsufficientParticipation` / `InsufficientQuorum` / `InsufficientAgreement`. Decide whether `finalize` re-calls the verifier (recommended when the root differs; it can then revert with `VerifierRejected` / `InsufficientGasForVerifier`). Report the finalize-time set either with a new additive event, e.g. `event TransitionFinalizedWith(bytes32 indexed proposalId, bytes32 evidenceRoot, bytes32[] evidenceIds, uint8 agreeing, uint8 participants)`, or by extending `StateTransitioned` with `bytes32 evidenceRoot, uint8 agreeing, uint8 participants`, which is breaking and must then happen before the freeze. This is a behaviour change for SDKs (`finalize` gains revert reasons) and requires sources to report at least once per `challengePeriod` | N-01, N-02, H-02b, H-03 (finalize part) |
 | S1 | Dismissal keeps the original window; one challenge per distinct stakeholder before the original deadline | N-03 |
 | S2 | Remove the resolver from the challenger set | N-06 |
 | S3 | Policy validation: a minimum challenge period (e.g. ≥ 60 s; pick after measuring Monad block times) and `evidenceTTL >= challengePeriod` | M-01 |

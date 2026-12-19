@@ -152,6 +152,24 @@ contract ArkPass2RegressionTest is ArkPass2Base {
         engine.proposeTransition(subject, OFFLINE);
     }
 
+    /// Boundary: evidence observed in the same second as the source's (re)configuration is not
+    /// counted (`observedAt > activeSince` is strict); one second later it is.
+    function test_H03_activeSinceBoundaryIsExclusive() public {
+        _submit(keyA, SOURCE_A, OFFLINE);
+        vm.prank(creator);
+        registry.configureSource(subject, SOURCE_C, signerD, true); // activeSince = now
+        assertEq(registry.getSource(subject, SOURCE_C).activeSince, _now());
+        _submit(keyD, SOURCE_C, OFFLINE); // observedAt == activeSince
+
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.InsufficientParticipation.selector, 1, 2));
+        engine.proposeTransition(subject, OFFLINE);
+
+        _skip(1);
+        _submit(keyD, SOURCE_C, OFFLINE);
+        bytes32 pid = engine.proposeTransition(subject, OFFLINE);
+        assertEq(_proposal(pid).participants, 2);
+    }
+
     // ------------------------------------------------------------------ H-04
 
     /// H-04 (pass 1: a front-runner took a caller-chosen subjectId). v1: id = f(chain, registry, creator, salt).

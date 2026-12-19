@@ -123,7 +123,7 @@ flowchart LR
 | Same evidence, second proposal | Deterministic `proposalId` over the evidence snapshot; `ProposalAlreadyExists` even after Rejected or Expired | Protected. A burned snapshot needs one fresh observation (N-07) |
 | Old evidence after a transition | `observedAt > lastTransitionAt` | Protected (H-02) |
 | Superseded signature for the same nonce | First to land wins; only the latest observation counts | Low impact (folded into M-02) |
-| Nonce head-of-line blocking | None: one global sequence per signer. Stalls on an inactive subject, an expired item, or a TTL migration | **Open** (M-02; breaking fix B3 recommended) |
+| Nonce head-of-line blocking | None: one global sequence per signer. Stalls on an inactive subject, an expired item, or a TTL migration | **Open** (M-02; breaking fix B2 in `review-pass2.md` recommended) |
 | Proposal ordering | Older proposals reach their deadline first and can finalize after sources flip | **Open** (N-02) |
 
 ## 6. Timing, ordering and finality assumptions
