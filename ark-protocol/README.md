@@ -32,7 +32,7 @@ Demo şeması, politikası ve `production-api` öznesi (üç izleyici imzacısı
 | Yol | İçerik |
 |---|---|
 | `src/` | Solidity sözleşmeleri (`ArkHub`, `ArkRegistry`, `ArkEvidence`, `ArkStateEngine`) |
-| `test/` | Foundry birim testleri (134 test geçiyor) |
+| `test/` | Foundry birim, fuzz, invariant ve gas testleri (157 test geçiyor) |
 | `security/` | Üç iç güvenlik inceleme turu, PoC ve regresyon testleri |
 | `abi/` | Dondurulmuş ABI v1 JSON dosyaları |
 | `sdk/` | `@ark-protocol/sdk` (TypeScript, viem): okuma, yazma, EIP-712 imzalama, hata çözümleme, yalnızca loglardan zaman çizelgesi |
@@ -52,6 +52,7 @@ forge test --summary
 
 # SDK + yerel uçtan uca demo (kendi Anvil'ini açar ve kapatır)
 pnpm install
+pnpm -r build
 pnpm -r test
 pnpm --filter examples start
 
