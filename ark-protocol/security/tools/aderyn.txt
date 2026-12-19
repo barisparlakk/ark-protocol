@@ -1,0 +1,19 @@
+# aderyn: attempted, unavailable
+
+## Attempt 1: npx --yes @cyfrin/aderyn --version
+npm error code E404
+npm error 404 Not Found - GET https://registry.npmjs.org/@cyfrin%2faderyn - Not found
+npm error 404
+npm error 404  '@cyfrin/aderyn@*' is not in this registry.
+npm error 404
+npm error 404 Note that you can also install from a
+npm error 404 tarball, folder, http url, or git url.
+npm error A complete log of this run can be found in: ~/.npm/_logs/2026-12-19T10_19_24_083Z-debug-0.log
+exit 1
+
+## Attempt 2: npx --yes aderyn --version
+npm error could not determine executable to run
+npm error A complete log of this run can be found in: ~/.npm/_logs/2026-12-19T10_19_29_288Z-debug-0.log
+exit 1
+
+No aderyn binary on PATH; Homebrew installs are unavailable on this machine. Not retried further.

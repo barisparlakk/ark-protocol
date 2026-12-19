@@ -1,0 +1,65 @@
+# Command (run from ark-protocol/): uvx --from slither-analyzer slither . --filter-paths "lib/|test/" --exclude-dependencies
+# Exit code 255 = findings reported (normal for slither).
+'forge clean' running (wd: <worktree>/ark-protocol)
+'forge config --json' running
+'forge build --build-info --deny never --skip ./test/** ./script/** --force' running (wd: <worktree>/ark-protocol)
+INFO:Detectors:
+Detector: uninitialized-local
+ArkRegistry.registerSchema(bytes32,bytes32[],bytes32).initialFound (src/ArkRegistry.sol#54) is a local variable never initialized
+ArkStateEngine.proposeTransition(bytes32,bytes32,bytes32[]).matching (src/ArkStateEngine.sol#110) is a local variable never initialized
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#uninitialized-local-variables
+INFO:Detectors:
+Detector: calls-loop
+ArkStateEngine.proposeTransition(bytes32,bytes32,bytes32[]) (src/ArkStateEngine.sol#94-160) has external calls inside a loop: item = evidence.getEvidence(evidenceIds[i]) (src/ArkStateEngine.sol#115)
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation/#calls-inside-a-loop
+INFO:Detectors:
+Detector: return-bomb
+ArkStateEngine.proposeTransition(bytes32,bytes32,bytes32[]) (src/ArkStateEngine.sol#94-160) tries to limit the gas of an external call that controls implicit decoding
+	(ok,result) = policy.verifier.staticcall{gas: 150_000}(abi.encodeCall(IArkVerifier.verify,(subjectId,proposalId,evidenceRoot))) (src/ArkStateEngine.sol#139-141)
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#return-bomb
+INFO:Detectors:
+Detector: timestamp
+ArkEvidence.submitEvidence(bytes32,bytes32,bytes32,bytes32,uint64,uint64,uint256,bytes) (src/ArkEvidence.sol#70-115) uses timestamp for comparisons
+	Dangerous comparisons:
+	- ! policy.exists || observedAt > block.timestamp || validUntil < block.timestamp (src/ArkEvidence.sol#85)
+ArkRegistry.createSubject(bytes32,bytes32,bytes32,bytes32) (src/ArkRegistry.sol#98-118) uses timestamp for comparisons
+	Dangerous comparisons:
+	- subjectId == bytes32(0) || subjects[subjectId].exists (src/ArkRegistry.sol#104)
+ArkStateEngine.proposeTransition(bytes32,bytes32,bytes32[]) (src/ArkStateEngine.sol#94-160) uses timestamp for comparisons
+	Dangerous comparisons:
+	- ! item.exists || item.subjectId != subjectId || item.validUntil < block.timestamp (src/ArkStateEngine.sol#116)
+ArkStateEngine.challenge(bytes32,bytes32) (src/ArkStateEngine.sol#162-170) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp >= proposal.challengeDeadline (src/ArkStateEngine.sol#165)
+ArkStateEngine.finalize(bytes32) (src/ArkStateEngine.sol#187-206) uses timestamp for comparisons
+	Dangerous comparisons:
+	- block.timestamp < proposal.challengeDeadline (src/ArkStateEngine.sol#190)
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#block-timestamp
+INFO:Detectors:
+Detector: assembly
+ArkEvidence._recover(bytes32,bytes) (src/ArkEvidence.sol#121-138) uses assembly
+	- INLINE ASM (src/ArkEvidence.sol#126-130)
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#assembly-usage
+INFO:Detectors:
+Detector: cyclomatic-complexity
+ArkStateEngine.proposeTransition(bytes32,bytes32,bytes32[]) (src/ArkStateEngine.sol#94-160) has a high cyclomatic complexity (13).
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#cyclomatic-complexity
+INFO:Detectors:
+Detector: low-level-calls
+Low level call in ArkStateEngine.proposeTransition(bytes32,bytes32,bytes32[]) (src/ArkStateEngine.sol#94-160):
+	- (ok,result) = policy.verifier.staticcall{gas: 150_000}(abi.encodeCall(IArkVerifier.verify,(subjectId,proposalId,evidenceRoot))) (src/ArkStateEngine.sol#139-141)
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#low-level-calls
+INFO:Detectors:
+Detector: missing-inheritance
+ArkStateEngine (src/ArkStateEngine.sol#9-207) should inherit from IArkStateEngine (src/interfaces/IArkStateEngine.sol#4-14)
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#missing-inheritance
+INFO:Detectors:
+Detector: naming-convention
+Function IArkHub.PROTOCOL_VERSION() (src/interfaces/IArkHub.sol#5) is not in mixedCase
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#conformance-to-solidity-naming-conventions
+INFO:Detectors:
+Detector: immutable-states
+ArkRegistry.owner (src/ArkRegistry.sol#19) should be immutable 
+Reference: https://github.com/crytic/slither/wiki/Detector-Documentation#state-variables-that-could-be-declared-immutable
+INFO:Slither:. analyzed (9 contracts with 102 detectors), 15 result(s) found
+exit 255
