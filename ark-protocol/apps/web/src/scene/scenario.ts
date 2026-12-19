@@ -32,6 +32,23 @@ export const hex = (seed: number): string => {
 
 export const short = (h: string): string => h.slice(0, 6) + '…' + h.slice(-4);
 
+export interface ChallengeWindowState {
+  inWin: boolean;
+  frac: number;
+  remainingSeconds: number;
+}
+
+export function challengeWindow(t: number): ChallengeWindowState {
+  const inWin = t >= PROP && t < FIN;
+  const frac = Math.min(1, Math.max(0, (t - PROP) / WIN));
+  const remainingSeconds = Math.ceil(30 * (1 - frac));
+  return { inWin, frac, remainingSeconds };
+}
+
+export function finalizedTxShort(cycle: number): string {
+  return short(hex(cycle * 10 + 6));
+}
+
 export function scenario(T: number): SceneState {
   const cycle = Math.floor(T / CYCLE);
   const t = T - cycle * CYCLE;

@@ -15,13 +15,12 @@ import {
   PROP,
   REP,
   TRAVEL,
-  WIN,
+  challengeWindow,
   ease,
-  hex,
+  finalizedTxShort,
   outBack,
   outCubic,
   scenario,
-  short,
 } from './scenario';
 import {
   PLATE_FRAGMENT_SHADER,
@@ -33,7 +32,14 @@ import {
   WaterShader,
   createFilmShader,
 } from './shaders';
-import type { ArkSceneHandle, ArkSceneOptions, SceneState } from './types';
+import type {
+  ArkSceneHandle,
+  ArkSceneOptions,
+  CameraPose,
+  SceneDriver,
+  SceneState,
+  SetCameraOptions,
+} from './types';
 
 interface PlateSpec {
   tex: THREE.Texture;
@@ -111,14 +117,71 @@ function gemGeometry(): THREE.BufferGeometry {
   return g;
 }
 
+function getHeroPose(narrow: boolean): CameraPose {
+  return narrow
+    ? { pos: [0, 1.9, 16.5], look: [0, 1.6, 0] }
+    : { pos: [0, 1.45, 12.2], look: [0, 1.25, 0] };
+}
+
+function clampScrubT(T: number): number {
+  return Math.max(0, Math.min(T, CYCLE - 0.0001));
+}
+
+function poseDeltaSq(a: CameraPose, b: CameraPose): number {
+  const dx = a.pos[0] - b.pos[0];
+  const dy = a.pos[1] - b.pos[1];
+  const dz = a.pos[2] - b.pos[2];
+  const lx = a.look[0] - b.look[0];
+  const ly = a.look[1] - b.look[1];
+  const lz = a.look[2] - b.look[2];
+  return dx * dx + dy * dy + dz * dz + lx * lx + ly * ly + lz * lz;
+}
+
 export function createArkScene(opts: ArkSceneOptions): ArkSceneHandle {
-  const { canvas, stage, overlay, debugTime } = opts;
+  const { canvas, stage, overlay, debugTime, staticFrame, onReady } = opts;
+  const isStatic = debugTime !== undefined || staticFrame === true;
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const baseUrl = import.meta.env.BASE_URL;
 
   let disposed = false;
+  let isReady = false;
   let t0 = performance.now() - 300;
+  let lastRenderedT = 0.3;
+  let driver: SceneDriver = opts.initialDriver
+    ? opts.initialDriver.mode === 'scrub'
+      ? { mode: 'scrub', T: clampScrubT(opts.initialDriver.T) }
+      : { mode: 'loop' }
+    : { mode: 'loop' };
+  let customPose: CameraPose | null = opts.initialCamera
+    ? {
+        pos: [opts.initialCamera.pos[0], opts.initialCamera.pos[1], opts.initialCamera.pos[2]],
+        look: [opts.initialCamera.look[0], opts.initialCamera.look[1], opts.initialCamera.look[2]],
+      }
+    : null;
+  let storyLayout = opts.initialStoryLayout === true;
+  let snapNextCamera = isStatic;
+  let fadeTimer: number | null = null;
   let cleanupResources: (() => void) | null = null;
+  let requestWake: (() => void) | null = null;
+
+  function triggerReducedMotionCrossfade(): void {
+    if (isStatic || disposed) return;
+    if (fadeTimer !== null) {
+      window.clearTimeout(fadeTimer);
+      fadeTimer = null;
+    }
+    canvas.style.transition = 'none';
+    canvas.style.opacity = '0';
+    void canvas.offsetWidth;
+    canvas.style.transition = 'opacity 200ms ease';
+    canvas.style.opacity = '1';
+    fadeTimer = window.setTimeout(() => {
+      fadeTimer = null;
+      if (disposed) return;
+      canvas.style.transition = '';
+      canvas.style.opacity = '';
+    }, 210);
+  }
 
   const init = async (): Promise<void> => {
     const tl = new THREE.TextureLoader();
@@ -137,7 +200,7 @@ export function createArkScene(opts: ArkSceneOptions): ArkSceneHandle {
       canvas,
       antialias: false,
       powerPreference: 'high-performance',
-      preserveDrawingBuffer: debugTime !== undefined,
+      preserveDrawingBuffer: isStatic,
     });
     renderer.setPixelRatio(Math.min(1.75, window.devicePixelRatio));
     renderer.toneMapping = THREE.NeutralToneMapping;
@@ -537,13 +600,19 @@ export function createArkScene(opts: ArkSceneOptions): ArkSceneHandle {
     const v = new THREE.Vector3();
     const tmp = new THREE.Color();
     const stateAnchor = new THREE.Vector3(0, RING_Y - 0.05, RING_R);
+    const curPos = new THREE.Vector3();
+    const curLook = new THREE.Vector3();
+    const tgtPos = new THREE.Vector3();
+    const tgtLook = new THREE.Vector3();
+    let cameraInitialized = false;
 
-    function project(p: THREE.Vector3): [number, number] {
+    function project(p: THREE.Vector3): [number, number, boolean] {
       v.copy(p).project(camera);
-      return [((v.x + 1) / 2) * stage.clientWidth, ((1 - v.y) / 2) * stage.clientHeight];
+      const behind = v.z > 1;
+      return [((v.x + 1) / 2) * stage.clientWidth, ((1 - v.y) / 2) * stage.clientHeight, behind];
     }
 
-    function update(S: SceneState): void {
+    function update(S: SceneState, dt: number): void {
       const t = S.t;
       const T = S.cycle * CYCLE + t;
 
@@ -595,8 +664,9 @@ export function createArkScene(opts: ArkSceneOptions): ArkSceneHandle {
       });
 
       // challenge window
-      const inWin = t >= PROP && t < FIN;
-      const wfrac = Math.min(1, (t - PROP) / WIN);
+      const cw = challengeWindow(t);
+      const inWin = cw.inWin;
+      const wfrac = cw.frac;
       shellMat.uniforms.uI.value = inWin
         ? 0.9 * ease((t - PROP) / 0.5) * (0.85 + 0.15 * Math.sin(T * 5))
         : t >= FIN && t < FIN + 0.5
@@ -613,7 +683,7 @@ export function createArkScene(opts: ArkSceneOptions): ArkSceneHandle {
       }
       core.scale.setScalar(sc);
       const key = t >= FIN + 0.56 ? S.to : S.from;
-      const k = debugTime !== undefined ? 1 : 0.12;
+      const k = isStatic ? 1 : 0.12;
       crystalMat.attenuationColor.lerp(COL[key], k);
       crystalMat.emissive.lerp(COL[key], k);
       const flash = ft > 0.3 && ft < 0.8 ? Math.sin(((ft - 0.3) / 0.5) * Math.PI) : 0;
@@ -637,31 +707,74 @@ export function createArkScene(opts: ArkSceneOptions): ArkSceneHandle {
 
       // camera
       const narrow = isNarrow();
+      const targetPose = customPose ?? getHeroPose(narrow);
+      tgtPos.set(targetPose.pos[0], targetPose.pos[1], targetPose.pos[2]);
+      tgtLook.set(targetPose.look[0], targetPose.look[1], targetPose.look[2]);
+
+      if (!cameraInitialized || snapNextCamera || reduce) {
+        curPos.copy(tgtPos);
+        curLook.copy(tgtLook);
+        cameraInitialized = true;
+        snapNextCamera = false;
+      } else {
+        const damp = 1 - Math.exp(-dt * 9.0);
+        curPos.lerp(tgtPos, damp);
+        curLook.lerp(tgtLook, damp);
+      }
+
       const dolly = reduce
         ? 0
         : ft > 0 && ft < 2
           ? Math.sin(Math.min(1, ft / 1.2) * Math.PI) * 0.8
           : 0;
       const ang = reduce ? 0 : Math.sin(T * 0.11) * (narrow ? SWAY.narrow : SWAY.wide);
-      const dist = (narrow ? 16.5 : 12.2) - dolly;
-      camera.position.set(Math.sin(ang) * dist, narrow ? 1.9 : 1.45, Math.cos(ang) * dist);
-      camera.lookAt(0, narrow ? 1.6 : 1.25, 0);
+      const dx = curPos.x - curLook.x;
+      const dz = curPos.z - curLook.z;
+      const horizDist = Math.hypot(dx, dz);
+      const scale = horizDist > 0.001 ? Math.max(1.0, horizDist - dolly) / horizDist : 1;
+      const sdx = dx * scale;
+      const sdz = dz * scale;
+      const cosA = Math.cos(ang);
+      const sinA = Math.sin(ang);
+      camera.position.set(
+        curLook.x + sdx * cosA + sdz * sinA,
+        curPos.y,
+        curLook.z - sdx * sinA + sdz * cosA,
+      );
+      camera.lookAt(curLook.x, curLook.y, curLook.z);
       camera.updateMatrixWorld();
       fitPlate(ang);
       mirrorMat.uniforms.uTime.value = T;
 
       // overlays
+      const stageW = stage.clientWidth;
+      const stageH = stage.clientHeight;
+      const cardRight = Math.min(440, stageW - 118) + 78;
       mono.forEach((m2, i) => {
-        const [x, y] = project(m2.top);
-        const half = tags[i].offsetWidth / 2 + 8;
-        tags[i].style.left = `${Math.min(Math.max(x, half), stage.clientWidth - half)}px`;
+        const [x, y, behind] = project(m2.top);
+        const tagW = tags[i].offsetWidth;
+        const tagH = tags[i].offsetHeight;
+        const half = tagW / 2 + 8;
+        const clampedX = Math.min(Math.max(x, half), stageW - half);
+        const overlapsDesktopCard =
+          storyLayout &&
+          !narrow &&
+          clampedX - tagW / 2 < cardRight + 8 &&
+          clampedX + tagW / 2 > 70 &&
+          y > stageH * 0.22 &&
+          y - tagH - 8 < stageH * 0.78;
+        if (
+          behind ||
+          overlapsDesktopCard ||
+          (storyLayout && (x < 0 || x > stageW || y - tagH - 8 < 4 || y > stageH))
+        ) {
+          tags[i].style.visibility = 'hidden';
+          return;
+        }
+        tags[i].style.visibility = '';
+        tags[i].style.left = `${clampedX}px`;
         tags[i].style.top = `${y}px`;
       });
-      {
-        const [x, y] = project(stateAnchor);
-        st.style.left = `${x}px`;
-        st.style.top = `${y}px`;
-      }
 
       const w = LABEL[S.cur];
       if (w !== shownWord) {
@@ -669,7 +782,8 @@ export function createArkScene(opts: ArkSceneOptions): ArkSceneHandle {
           window.clearTimeout(wordSwapTimer);
           wordSwapTimer = null;
         }
-        if (!shownWord || debugTime !== undefined) {
+        if (!shownWord || isStatic) {
+          word.classList.remove('swap');
           word.textContent = w;
           word.style.color = CSS[S.cur];
         } else {
@@ -686,13 +800,13 @@ export function createArkScene(opts: ArkSceneOptions): ArkSceneHandle {
         shownWord = w;
       }
 
-      meta.textContent = TR.state.meta(S.version, S.done ? short(hex(S.cycle * 10 + 6)) : undefined);
+      meta.textContent = TR.state.meta(S.version, S.done ? finalizedTxShort(S.cycle) : undefined);
       const nMatch = S.order.reduce(
         (a, src, kk) => a + (S.reports[src] === S.to && t >= REP[kk] + TRAVEL ? 1 : 0),
         0,
       );
       if (inWin) {
-        phase.textContent = TR.state.phaseProposal(LABEL[S.to], Math.ceil(30 * (1 - wfrac)));
+        phase.textContent = TR.state.phaseProposal(LABEL[S.to], cw.remainingSeconds);
         phase.style.color = CSS.amb;
       } else if (S.done) {
         phase.textContent = TR.state.phaseFinalized;
@@ -700,6 +814,31 @@ export function createArkScene(opts: ArkSceneOptions): ArkSceneHandle {
       } else {
         phase.textContent = TR.state.phaseQuorum(nMatch, 2);
         phase.style.color = '';
+      }
+
+      {
+        const [rawX, rawY] = project(stateAnchor);
+        let sx = rawX;
+        let sy = rawY;
+        if (storyLayout) {
+          const stW = st.offsetWidth;
+          const stH = st.offsetHeight;
+          const halfW = stW / 2;
+          if (narrow) {
+            sx = stageW / 2;
+            const mobileCardReserve = Math.round(stageH * 0.46) + 28;
+            const maxTop = Math.max(16, stageH - mobileCardReserve - stH - 10);
+            sy = Math.min(Math.max(sy, 16), maxTop);
+          } else {
+            const minLeft = cardRight + 24 + halfW;
+            const maxLeft = stageW - 24 - halfW;
+            sx = minLeft <= maxLeft ? Math.min(Math.max(sx, minLeft), maxLeft) : stageW / 2;
+            const maxTop = Math.max(24, stageH - stH - 36);
+            sy = Math.min(Math.max(sy, 24), maxTop);
+          }
+        }
+        st.style.left = `${sx}px`;
+        st.style.top = `${sy}px`;
       }
       film.uniforms.uTime.value = T;
     }
@@ -715,7 +854,11 @@ export function createArkScene(opts: ArkSceneOptions): ArkSceneHandle {
       (film.uniforms.uRes.value as THREE.Vector2).set(w * dpr, h * dpr);
       mirror.getRenderTarget().setSize(Math.round(w * dpr * 0.6), Math.round(h * dpr * 0.6));
       camera.aspect = w / h;
+      const prevNarrow = layoutNarrow;
       layout(w < 760);
+      if (prevNarrow !== null && prevNarrow !== layoutNarrow && customPose === null) {
+        snapNextCamera = true;
+      }
       plateSel = w / h >= 1 ? PLATES[0] : PLATES[1];
       plateMat.uniforms.tMap.value = plateSel.tex;
       camera.fov = w < 760 ? 52 : 38;
@@ -733,28 +876,100 @@ export function createArkScene(opts: ArkSceneOptions): ArkSceneHandle {
     resize();
 
     let rafId: number | null = null;
-    function frame(now: number): void {
-      if (disposed) return;
-      rafId = null;
-      const T = debugTime !== undefined ? debugTime : (now - t0) / 1000;
-      update(scenario(T));
-      composer.render();
-      if (debugTime === undefined) {
-        rafId = requestAnimationFrame(frame);
-      } else {
-        document.body.dataset.ready = '1';
-      }
+    let lastFrameNow = performance.now();
+    let isTabHidden = document.hidden;
+    let isOnScreen = true;
+    let pausedAt: number | null = null;
+
+    function shouldAnimate(): boolean {
+      return isReady && !disposed && !isStatic && !isTabHidden && isOnScreen;
     }
 
-    cleanupResources = () => {
+    function stopLoop(): void {
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
         rafId = null;
       }
+      if (pausedAt === null) {
+        pausedAt = performance.now();
+      }
+    }
+
+    function startLoop(): void {
+      if (!shouldAnimate() || rafId !== null) return;
+      const now = performance.now();
+      if (pausedAt !== null && driver.mode === 'loop') {
+        t0 += now - pausedAt;
+      }
+      pausedAt = null;
+      lastFrameNow = now;
+      rafId = requestAnimationFrame(frame);
+    }
+
+    requestWake = startLoop;
+
+    const onVisibilityChange = (): void => {
+      isTabHidden = document.hidden;
+      if (isTabHidden) {
+        stopLoop();
+      } else {
+        startLoop();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    const intersectionObserver = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        isOnScreen = entry.isIntersecting;
+        if (isOnScreen) {
+          startLoop();
+        } else {
+          stopLoop();
+        }
+      },
+      { threshold: 0 },
+    );
+    intersectionObserver.observe(canvas);
+
+    function frame(now: number): void {
+      if (disposed) return;
+      rafId = null;
+      const dt = Math.min(0.05, Math.max(0, (now - lastFrameNow) / 1000));
+      lastFrameNow = now;
+      const T =
+        debugTime !== undefined
+          ? debugTime
+          : driver.mode === 'scrub'
+            ? driver.T
+            : (now - t0) / 1000;
+      lastRenderedT = T;
+      update(scenario(T), dt);
+      composer.render();
+      if (isStatic) {
+        document.body.dataset.ready = '1';
+        onReady?.();
+      } else if (shouldAnimate()) {
+        rafId = requestAnimationFrame(frame);
+      }
+    }
+
+    cleanupResources = () => {
+      stopLoop();
+      requestWake = null;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      intersectionObserver.disconnect();
       if (wordSwapTimer !== null) {
         window.clearTimeout(wordSwapTimer);
         wordSwapTimer = null;
       }
+      if (fadeTimer !== null) {
+        window.clearTimeout(fadeTimer);
+        fadeTimer = null;
+      }
+      canvas.style.transition = '';
+      canvas.style.opacity = '';
       resizeObserver.disconnect();
       canvas.classList.remove('on');
       delete document.body.dataset.ready;
@@ -830,15 +1045,58 @@ export function createArkScene(opts: ArkSceneOptions): ArkSceneHandle {
     await document.fonts.ready;
     if (disposed) return;
 
+    isReady = true;
     canvas.classList.add('on');
-    rafId = requestAnimationFrame(frame);
+    if (isStatic) {
+      rafId = requestAnimationFrame(frame);
+    } else {
+      startLoop();
+    }
   };
 
   void init();
 
   return {
+    setDriver(next: SceneDriver) {
+      if (disposed) return;
+      const prevMode = driver.mode;
+      if (next.mode === 'scrub') {
+        driver = { mode: 'scrub', T: clampScrubT(next.T) };
+      } else {
+        if (prevMode === 'scrub') {
+          t0 = performance.now() - lastRenderedT * 1000;
+        }
+        driver = { mode: 'loop' };
+      }
+      requestWake?.();
+    },
+    setCamera(pose: CameraPose | null, cameraOpts?: SetCameraOptions) {
+      if (disposed) return;
+      const narrow = stage.clientWidth < 760;
+      const prevEffective = customPose ?? getHeroPose(narrow);
+      const nextPose: CameraPose | null = pose
+        ? {
+            pos: [pose.pos[0], pose.pos[1], pose.pos[2]],
+            look: [pose.look[0], pose.look[1], pose.look[2]],
+          }
+        : null;
+      const nextEffective = nextPose ?? getHeroPose(narrow);
+      customPose = nextPose;
+      if (cameraOpts?.snap) {
+        snapNextCamera = true;
+      } else if (reduce && isReady && poseDeltaSq(prevEffective, nextEffective) > 0.0025) {
+        snapNextCamera = true;
+        triggerReducedMotionCrossfade();
+      }
+      requestWake?.();
+    },
+    setStoryLayout(inStory: boolean) {
+      if (disposed) return;
+      storyLayout = inStory;
+    },
     restart() {
       t0 = performance.now() - 200;
+      requestWake?.();
     },
     dispose() {
       if (disposed) return;

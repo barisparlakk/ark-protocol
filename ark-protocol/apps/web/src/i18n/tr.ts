@@ -48,4 +48,51 @@ export const TR = {
     simulationNote:
       'İzleyici raporları simülasyon. İmza doğrulama, öneri ve kesinleşme gerçek işlem. Süreler hızlandırılmış.',
   },
+  story: {
+    stepLabel(step: number, total: number): string {
+      return `Adım ${step} / ${total}`;
+    },
+    step2: {
+      title: 'Her izleyici gördüğünü imzalar.',
+      body: 'Üç bağımsız izleyici aynı servisi ölçer. Her rapor EIP-712 ile imzalanır; kim, neyi, ne zaman gördü, zincirde doğrulanır.',
+      rows: [
+        { label: 'subjectId', value: 'production-api', labelMono: true, valueMono: false },
+        { label: 'outcome', value: 'OFFLINE (Çevrimdışı)', labelMono: true, valueMono: false },
+        { label: 'observedAt', value: '14:02:11', labelMono: true, valueMono: false },
+        { label: 'validUntil', value: '14:07:11', labelMono: true, valueMono: false },
+        { label: 'nonce', value: '41', labelMono: true, valueMono: false },
+        { label: 'imza', value: '0x9f3c…a71e', labelMono: false, valueMono: true },
+      ],
+      note: 'Örnek veri. Gerçek imzalar demoda görünür.',
+    },
+    step3: {
+      title: 'Politika tek kanıta değil, çoğunluğa bakar.',
+      body: 'Her aktif kaynağın son kanıtı sayılır, ters düşenler de. Öneren, işine gelmeyen raporu dışarıda bırakamaz.',
+      rows: [
+        { label: 'En az katılımcı', value: '2' },
+        { label: 'En az uyuşan', value: '2' },
+        { label: 'Uzlaşma oranı', value: '%60' },
+        { label: 'Bu turda', value: '3 rapor, 2 Çevrimdışı, 1 Sağlıklı' },
+      ],
+      note: 'Demo politikasının değerleri.',
+    },
+    step4: {
+      title: 'Sonuç hemen yazılmaz, itiraza açılır.',
+      body: 'Öneri açıldığında itiraz süresi başlar. Özne sahibi ya da aktif bir kaynak itiraz edebilir; kararı ayrı bir hakem verir. Hakemin de süresi sınırlıdır, özne süresiz donmaz.',
+      remaining(seconds: number): string {
+        return `İtiraz için kalan: ${seconds} sn`;
+      },
+      progressAriaLabel: 'İtiraz süresi ilerlemesi',
+    },
+    step5: {
+      title: 'Süre dolunca durum zincirde kesinleşir.',
+      body: 'Kesinleşen durum sürüm numarasıyla birlikte zincire yazılır. Başka sözleşmeler ve uygulamalar onu tek bir çağrıyla okur.',
+      statusLabel: 'Durum',
+      statusValue: 'Çevrimdışı (OFFLINE)',
+      versionLabel: 'Sürüm',
+      versionValue: '4 → 5',
+      txLabel: 'İşlem',
+      note: 'Örnek işlem. Demoda gerçek işlem hash\'i görünür.',
+    },
+  },
 } as const;
