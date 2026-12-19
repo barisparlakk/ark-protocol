@@ -47,12 +47,12 @@ The PoCs are **pinned to `3cf767b`**. They will fail or stop compiling as fixes 
 At minimum:
 
 1. **Dispute game design**: challenge economics and bonding, resolver timeouts and defaults, griefing resistance, liveness under an offline resolver (C-01).
-2. **Quorum semantics**: agreement over the authorized source set versus the submitted set, source independence and Sybil resistance, signer uniqueness, `minSources` meaning (H-01, H-04, L-02).
+2. **Quorum semantics**: agreement over the authorized source set versus the submitted set, collusion thresholds, source independence and Sybil resistance, signer uniqueness, `minSources` meaning, on-chain source visibility (H-01, M-09, L-02, L-09).
 3. **Evidence lifecycle**: freshness, binding to subject version, reuse across proposals, expiry at finalization, revocation and rotation semantics (H-02, H-03).
 4. **EIP-712 and nonce scheme**: the final typehash, domain (including ERC-5267), nonce model (unordered or scoped), cancellation, relayer behavior (M-02, M-03, I-02 to I-04).
 5. **Access control and key management**: registry owner, hub owner, resolvers, subject creators; 2-step transfers, timelocks, migration paths (M-05, M-07).
 6. **External verifier integration**: interface completeness, code pinning, gas and returndata handling, fail-closed guarantees (M-06, L-01, L-03, I-01).
-7. **Subject identity and front-running** across all permissionless entry points (H-05, M-03, L-04).
+7. **Subject identity and front-running** across all permissionless entry points (H-04, M-03, L-04).
 8. **Event and ABI completeness** for indexers and challengers, and the off-chain challenger/watchtower design (M-08, L-07).
 9. **Monad-specific assumptions**: timestamp semantics, finality, RPC block states, gas accounting differences, parallel-execution hot spots (L-08, I-10).
 10. **Consumer integration guidance** and an example consumer contract (L-06, threat model section 7).

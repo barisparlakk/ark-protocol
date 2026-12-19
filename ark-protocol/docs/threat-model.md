@@ -25,8 +25,8 @@ A finalized state means "a policy's mechanical quorum was met and nobody success
 |---|---|---|---|
 | **Registry owner** | Registers schemas and immutable policies, choosing the verifier and resolver per policy. No transfer function. | Trusted for the policy catalog | Registers malicious policies: a colluding resolver, a hostile or upgradeable verifier, `challengePeriod = 0` (M-01), unsatisfiable policies (L-02). Cannot alter existing policies or subjects. Key loss is permanent (M-07). |
 | **Hub owner** | `setModules` repoints registry/evidence/engine instantly; single-step `transferOwnership`. | Trusted by anyone who resolves modules through the hub | Redirects hub-resolving consumers to a fake engine that returns any state (M-05). No effect on consumers that pin addresses. |
-| **Subject creator** | Creates a subject (any free `subjectId`), picks its policy, adds/rotates/deactivates sources, toggles `active`. Non-transferable. | **Fully trusted for its own subject** | Configures sources it controls (many keys, or one key under many ids, H-04) and pushes any outcome. Deactivates the subject to stop new evidence and proposals, but cannot stop pending ones (M-04). Deactivating its subject can block a shared signer's nonce sequence for other subjects (M-02). |
-| **Subject squatter** | Front-runs `createSubject` with the same id. | Untrusted | Becomes the creator of a well-known subject id (H-05). |
+| **Subject creator** | Creates a subject (any free `subjectId`), picks its policy, adds/rotates/deactivates sources, toggles `active`. Non-transferable. | **Fully trusted for its own subject** | Configures sources it controls (many keys, or one key under many ids, M-09) and pushes any outcome. Deactivates the subject to stop new evidence and proposals, but cannot stop pending ones (M-04). Deactivating its subject can block a shared signer's nonce sequence for other subjects (M-02). |
+| **Subject squatter** | Front-runs `createSubject` with the same id. | Untrusted | Becomes the creator of a well-known subject id (H-04). |
 | **Source signer** | Signs evidence; nonce is global per signer. | Trusted individually, quorum-checked collectively | Signs false outcomes. A compromised key's already-submitted evidence survives revocation and rotation for its TTL (H-03). Can withhold payloads (L-07). One key can serve many subjects, so compromise spreads across all of them. |
 | **Relayer / submitter** | Anyone may submit signed evidence; the submitter is not recorded. | Untrusted | Chooses which pre-signed items land and in what order. Races superseded signatures (M-02b). Front-runs to revert bundles (M-03). Cannot forge evidence. |
 | **Proposer** | Anyone may propose with any unexpired evidence of that subject. | Untrusted | Cherry-picks agreeing evidence (H-01). Reuses stale evidence to roll state back (H-02). Uses revoked-source evidence (H-03). Spams competing proposals (L-04). |
@@ -35,7 +35,7 @@ A finalized state means "a policy's mechanical quorum was met and nobody success
 | **External verifier contract** | Optional per policy; `staticcall` with 150k gas; must return `true`. | Trusted (owner-selected), sandboxed by staticcall | Rejects everything (DoS). An EOA or no-code address bricks the policy (L-01). Return bomb (L-03). Upgradeable logic changes the policy's meaning after registration (L-01). Cannot write state. Gas starvation currently fails closed (I-01). |
 | **Off-chain payload storage** | Holds the raw payloads behind `evidenceHash`. | Untrusted for availability, integrity checked by hash | Withholds or loses payloads, leaving challengers blind (L-07). Cannot substitute content without a hash mismatch. |
 | **RPC / indexer** | Serves chain state and events to SDKs, bots and UIs. | Untrusted; verify against chain | Serves stale, speculative or forged data, hides proposals from challengers, so challenges are missed. Events currently lack the fields needed to reconstruct proposals without calldata (M-08). |
-| **Consumer contract** | Reads `ArkStateEngine.getState`. | n/a (relying party) | Misreads uninitialized, inactive or stale subjects (L-06); resolves the engine through the hub (M-05); trusts a squatted subject id (H-05). |
+| **Consumer contract** | Reads `ArkStateEngine.getState`. | n/a (relying party) | Misreads uninitialized, inactive or stale subjects (L-06); resolves the engine through the hub (M-05); trusts a squatted subject id (H-04). |
 | **Block proposer / sequencer (Monad validators)** | Orders transactions and sets `block.timestamp`. | Assumed honest-majority BFT | Reorders submit, propose, challenge and finalize races. Skews timestamps within protocol tolerance (hypothesis, L-08). |
 
 ## 3. Assets
@@ -101,13 +101,13 @@ flowchart LR
 
 | Boundary | Crossing | What must hold | Current gaps |
 |---|---|---|---|
-| TB1 Key custody | Signer → chain | Only the authorized key can produce evidence; revocation takes effect | Revocation not enforced on existing evidence (H-03); one key, many ids (H-04) |
+| TB1 Key custody | Signer → chain | Only the authorized key can produce evidence; revocation takes effect | Revocation not enforced on existing evidence (H-03); one key, many ids (M-09) |
 | TB2 Payload availability | Signer → storage → challenger | Payload retrievable and hash-matching for the challenge window | No locator or availability rule (L-07) |
 | TB3 Verifier call | Engine → verifier | Bounded, deterministic, fail-closed | Fail-closed today (I-01); return bomb (L-03); code not pinned (L-01); insufficient inputs (M-06) |
 | TB4 Dispute | Challenger ↔ resolver | Bounded dispute time; challenges costly enough to deter spam | Free unlimited challenges, no timeout (C-01) |
-| TB5 Indexing | Chain → watchers | Watchers see every proposal with its evidence in time | Evidence ids not in events (M-08); 30 s windows (M-01) |
+| TB5 Indexing | Chain → watchers | Watchers see every proposal with its evidence in time | Evidence ids not in events (M-08); source set not readable on-chain (L-09); 30 s windows (M-01) |
 | TB6 Module directory | Hub → consumers | Module changes are visible and delayed | Instant `setModules`, single-step owner (M-05) |
-| TB7 Subject identity | Creator → registry | The intended creator owns the intended id | Front-run squatting (H-05) |
+| TB7 Subject identity | Creator → registry | The intended creator owns the intended id | Front-run squatting (H-04) |
 
 ## 5. Replay and ordering model (verified)
 
@@ -119,7 +119,7 @@ flowchart LR
 | Same evidence, second submission | `digestUsed` plus the sequential nonce | Protected (I-02, including the `v` encoding variants) |
 | Same evidence, second **proposal** | None; evidence is reusable until `validUntil` | **Open** (H-02) |
 | Superseded signature for the same nonce | None; first to land wins | **Open** (M-02b) |
-| Nonce blocking by third parties | None; one global sequence per signer | **Open** (M-02) |
+| Nonce blocking by third parties | None; one global sequence per signer, so a stalled item delays the signer's pre-signed queue until the signer re-signs | **Open** (M-02) |
 
 ## 6. Timing, ordering and finality assumptions
 
@@ -132,7 +132,7 @@ flowchart LR
 
 A contract that reads ARK state must:
 1. **Pin** the `ArkStateEngine` address (and the registry used for checks). Do not resolve it through `ArkHub` at read time, or accept that the hub owner is a full trust dependency (M-05).
-2. Pin the expected `(subjectId, creator, policyId, schemaId)` from `ArkRegistry.getSubject` at integration time. Do not derive `subjectId` from a name alone (H-05).
+2. Pin the expected `(subjectId, creator, policyId, schemaId)` from `ArkRegistry.getSubject` at integration time. Do not derive `subjectId` from a name alone (H-04).
 3. Check `initialized`. `initialized == false` means the returned state is the schema default, not an attested state.
 4. Check `version > 0` if an attested transition is required, and record `lastTransitionId` to detect changes.
 5. Enforce **freshness**: `block.timestamp - updatedAt <= maxAge` for your use case. ARK state does not expire on-chain (L-06).

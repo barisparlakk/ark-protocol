@@ -17,10 +17,9 @@ The ABI freezes after Worker A's hardening pass, so this table comes first. "Typ
 |---|---|---|---|---|
 | C-01 | Critical | Free, repeatable challenges and no resolver timeout freeze any subject | **Yes** | `challenge` gains a bond (`payable`) or gating; new `ProposalStatus` value or timeout fields; `resolveDispute` semantics; new/changed events |
 | H-01 | High | Proposer cherry-picks evidence; `minAgreementBps` is meaningless | **Yes** (recommended fix) | Registry needs an active-source count view (`activeSourceCount(subjectId)`); the agreement denominator changes |
-| H-02 | High | Evidence is reusable and not bound to subject version, so stale evidence rolls state back; expiry is not rechecked at finalize | **Maybe / Typehash** | Option A: no ABI change (on-chain `observedAt` floor). Option B: add `subjectVersion` to the EIP-712 struct (typehash change) |
-| H-03 | High | Revoked or rotated source evidence still counts | No | New check in `proposeTransition` (optionally a new error) |
-| H-04 | High | One signer key under many `sourceId`s satisfies a multi-source quorum | Minor | Engine-side signer dedupe: no ABI change. Registry-side uniqueness: new error/view |
-| H-05 | High | `subjectId` squatting by front-running `createSubject` | **Yes** | `createSubject` derives the id (e.g. `keccak256(msg.sender, salt)`) and returns it |
+| H-02 | High | Evidence is reusable and not bound to subject version, so stale evidence rolls state back; expiry is not rechecked at finalize | **Depends on variant** | (A) `observedAt` floor kept in a private mapping, plus a proposal-age cap in `finalize`: **no ABI change**. (B) Floor stored in `StateRecord`: **yes** (`getState` return changes). (C) Recheck evidence at finalize: **yes** (ids must be stored, or `finalize` takes them). (D) `subjectVersion` in the EIP-712 struct: **typehash change** |
+| H-03 | High | Revoked or rotated source evidence still counts | **Propose-time: no. Finalize-time: yes** | Propose-time recheck is internal (optionally a new error). A finalize-time recheck needs stored evidence ids or a new `finalize` signature |
+| H-04 | High | `subjectId` squatting by front-running `createSubject` | **Yes** | `createSubject` derives the id (e.g. `keccak256(msg.sender, salt)`) and returns it |
 | M-01 | Medium | `challengePeriod = 0` (and very short windows) accepted | No (validation) | Possibly a protocol constant `MIN_CHALLENGE_PERIOD` |
 | M-02 | Medium | Global sequential per-signer nonce: cross-subject blocking, re-sign race, no cancel | **Yes** | `nonces(address)` becomes per-(signer, subject) or an unordered bitmap; add `invalidateNonce(...)`. Typehash unchanged if `nonce` stays a `uint256` |
 | M-03 | Medium | Evidence front-run reverts atomic submit-and-propose bundles | No (behavior) | `submitEvidence` returns the existing id instead of reverting on an identical digest |
@@ -29,6 +28,7 @@ The ABI freezes after Worker A's hardening pass, so this table comes first. "Typ
 | M-06 | Medium | `IArkVerifier.verify` is not told what is being proposed | **Yes** | `verify(subjectId, proposalId, evidenceRoot)` gains `fromState`, `toState`, `subjectVersion`, `policyId` and the evidence ids |
 | M-07 | Medium | Registry owner and per-policy resolver cannot be rotated; no subject policy migration | **Yes** | `ArkRegistry.transferOwnership`/`acceptOwnership`; policy successor plus subject migration function/event |
 | M-08 | Medium | Events are insufficient for indexers and challengers | **Yes** | Event signatures change (see finding) |
+| M-09 | Medium | One signer key under many `sourceId`s satisfies a multi-source quorum | Minor | Engine-side signer dedupe: no ABI change. Registry-side uniqueness: new error/view |
 | L-01 | Low | Verifier address not validated (EOA bricks the policy; upgradeable verifier breaks immutability) | No | Validation in `registerPolicy` |
 | L-02 | Low | `minEvidence > 32` accepted but unsatisfiable; `minSources` check is dead code | No / semantics | Validation; `minSources` needs a real meaning or removal (struct change if removed) |
 | L-03 | Low | Verifier return-bomb: +140,612 gas measured | No | Assembly staticcall that copies 32 bytes |
@@ -37,6 +37,7 @@ The ABI freezes after Worker A's hardening pass, so this table comes first. "Typ
 | L-06 | Low | Consumer read API lacks liveness/active/policy context | Maybe | Richer `getState` or a separate view |
 | L-07 | Low | Off-chain payload availability is unenforced and has no locator | Maybe | Optional `payloadURI`/locator in the event |
 | L-08 | Low (Hypothesis) | Timestamp tolerance and finality assumptions on Monad | No | Policy minimums plus documentation |
+| L-09 | Low | The source set cannot be read or enumerated on-chain | **Yes** | New views: `getSource(subjectId, sourceId)`, source count/enumeration |
 | I-01..I-10 | Info | See section 5 | Some | I-04 (ERC-5267) adds a view |
 
 ---
@@ -44,7 +45,7 @@ The ABI freezes after Worker A's hardening pass, so this table comes first. "Typ
 ## 2. Critical
 
 ### C-01: Free, repeatable challenges and no resolver timeout let anyone freeze any subject indefinitely
-**Verified (PoC `test_H04_freeChallengeLoopAndResolverLiveness`)**
+**Verified (PoC `test_C01_freeChallengeLoopAndResolverLiveness`)**
 `src/ArkStateEngine.sol:162-170` (`challenge`), `:172-185` (`resolveDispute`)
 
 **Description.**
@@ -72,7 +73,7 @@ The cost is gas per challenge and nothing else. One actor can block every transi
 ## 3. High
 
 ### H-01: Proposer cherry-picks evidence, so `minAgreementBps` only measures the proposer's own selection
-**Verified (PoC `test_H03_cherryPickDefeatsMinAgreementBps`)**
+**Verified (PoC `test_H01_cherryPickDefeatsMinAgreementBps`)**
 `src/ArkStateEngine.sol:108`, `:124`, `:127-130`
 
 **Description.** Agreement is computed as `matching / evidenceIds.length`, and the proposer chooses `evidenceIds`. A rational proposer never includes dissenting evidence, so any outcome with `minEvidence` agreeing sources passes a 100% agreement check. The README documents "quorum is calculated over the submitted evidence set", but that leaves `minAgreementBps` with no security value.
@@ -86,12 +87,12 @@ The cost is gas per challenge and nothing else. One actor can block every transi
 - Measure agreement against the subject's authorized source set, not the submitted set. Either:
   - (a) require `matching * 10_000 >= activeSourceCount(subjectId) * minAgreementBps`, maintaining an active count in `ArkRegistry.configureSource`; or
   - (b) keep an on-chain "latest unexpired evidence per (subject, source)" index in `ArkEvidence`, and count the dissent from it automatically instead of trusting the proposer's list.
-- Option (a) is cheaper and simpler. Option (b) also helps with H-02.
+- Option (a) is cheaper and simpler, but it has a **liveness cost**: every offline, slow or withholding source counts as dissent, so at high `minAgreementBps` one silent source can veto every transition. That turns evidence withholding from a safety problem into a liveness one. The policy must pick its bps with that in mind (for example, agreement of a majority of *active* sources). Option (b) counts only evidence that actually exists, so silent sources do not veto, and it also helps with H-02.
 
 **ABI:** Yes. Option (a) adds a registry view and changes the meaning of `minAgreementBps`. Option (b) adds evidence index views.
 
 ### H-02: Evidence is never consumed nor bound to the subject version; stale evidence rolls state back, and expiry is not rechecked at finalize
-**Verified (PoC `test_H05_staleEvidenceRollsBackNewerState`, `test_H05b_finalizeLongAfterEvidenceExpiry`)**
+**Verified (PoC `test_H02_staleEvidenceRollsBackNewerState`, `test_H02b_finalizeLongAfterEvidenceExpiry`)**
 `src/ArkEvidence.sol:11-12` (typehash has no version or state binding), `src/ArkStateEngine.sol:114-125` (no `observedAt` floor), `:187-206` (finalize does not recheck evidence)
 
 **Description.**
@@ -99,46 +100,36 @@ The cost is gas per challenge and nothing else. One actor can block every transi
 - The engine never checks that evidence was observed after the subject's last transition.
 - Freshness (`validUntil >= now`) is checked only at propose time. A proposal can finalize long after its evidence expired, especially after a challenge round restarts the window (C-01).
 
-**Exploit (PoC H-05).**
+**Exploit (PoC `test_H02`).**
 1. t=1000: A and B sign OFFLINE (valid until 1090). The subject transitions to OFFLINE (v1).
 2. t=1030: A and B sign HEALTHY. The subject transitions to HEALTHY (v2) at t=1060.
 3. t=1060: anyone re-proposes OFFLINE with the **t=1000** evidence. It finalizes at t=1095 as v3, so state is OFFLINE even though the freshest signed observation from every source is HEALTHY.
 
-**Exploit (PoC H-05b).** A proposal is challenged and the resolver upholds it 30 days later. It then finalizes about 30 days after its evidence expired.
+**Exploit (PoC `test_H02b`).** A proposal is challenged and the resolver upholds it 30 days later. It then finalizes about 30 days after its evidence expired.
 
-**Remediation.**
-- **No ABI change:** in `proposeTransition`, require `item.observedAt > lastTransitionProposedAt` (store it in `StateRecord`) or `> state.updatedAt`. In `finalize`, either recheck that evidence is still unexpired or cap total proposal age (`block.timestamp <= proposedAt + policy.evidenceTTL + challengePeriod`).
-- **Stronger (typehash change):** add `uint64 subjectVersion` (or `bytes32 fromState`) to the EIP-712 `Evidence` struct so a signature is valid only against the state it observed. This also blocks reuse across versions.
+**Remediation.** Do **not** use `state.updatedAt` as the floor. `proposeTransition` lazily calls `initializeSubject`, which sets `updatedAt = block.timestamp` (`ArkStateEngine.sol:81`, `:99`). Every piece of evidence has `observedAt <= now`, so the first proposal would always fail. Anyone could also call `initializeSubject` early to invalidate evidence already collected. Variants:
+- **(A) No ABI change.**
+  - Keep a **private** `mapping(bytes32 subjectId => uint64) evidenceFloor`. It is 0 at version 0. On `finalize`, set it to the maximum `observedAt` of the finalized proposal's evidence, computed at propose time and kept in a private `mapping(bytes32 proposalId => uint64)`.
+  - In `proposeTransition`, require `item.observedAt > evidenceFloor[subjectId]`. Evidence older than the evidence that justified the current state can then never be used again.
+  - Add a proposal-age cap in `finalize`: `block.timestamp <= proposedAt + policy.evidenceTTL + policy.challengePeriod`, or a separate policy constant. That bounds how long after expiry a proposal can still finalize, including after a C-01 dispute.
+- **(B)** The same floor stored in `StateRecord`. This is visible to consumers, but the `getState` return changes, so it is an **ABI change**.
+- **(C)** Recheck evidence expiry (and authorization, H-03) in `finalize`. This needs the evidence ids at finalize time: either store them in the proposal (the public `proposals` getter changes) or change `finalize(proposalId)` to `finalize(proposalId, evidenceIds)` checked against `evidenceRoot`. **ABI change.**
+- **(D)** Add `uint64 subjectVersion` (or `bytes32 fromState`) to the EIP-712 `Evidence` struct, so a signature is valid only against the state it observed. **Typehash change.** Strongest, but every off-chain signer changes.
 
-**ABI:** Option A: storage/struct only (`StateRecord` gains a field, which changes the `getState` return). Option B: typehash change.
+Recommended: (A) now, and decide on (D) before the ABI freeze.
 
 ### H-03: Revoking or rotating a source does not invalidate evidence it already submitted
-**Verified (PoC `test_H06_revokedAndRotatedSourceEvidenceStillCounts`)**
+**Verified (PoC `test_H03_revokedAndRotatedSourceEvidenceStillCounts`)**
 `src/ArkStateEngine.sol:115-125` (no `isAuthorizedSource` recheck), `src/ArkRegistry.sol:120-128`
 
 **Description.** Authorization is checked once, at `submitEvidence` (`ArkEvidence.sol:97`). After a key compromise the creator deactivates source A and rotates source B to a new signer. The compromised keys' already-submitted evidence still forms a valid quorum, which the PoC proposes and finalizes. Within one TTL window, rotation does not contain a compromise.
 
-**Remediation.** In `proposeTransition` (and ideally in `finalize`), require `registry.isAuthorizedSource(subjectId, item.sourceId, item.signer)` for every item. Also consider a per-source `epoch` incremented on every `configureSource`, recorded in the evidence record and compared at use.
+**Remediation.** In `proposeTransition`, require `registry.isAuthorizedSource(subjectId, item.sourceId, item.signer)` for every item. A revocation during the challenge window is only enforced if the same check also runs in `finalize`, and that needs the evidence ids (see H-02 variant C). Until then, a creator who revokes a key must also challenge any pending proposal that uses it. Also consider a per-source `epoch` incremented on every `configureSource`, recorded in the evidence record and compared at use.
 
-**ABI:** No (optionally a new error `RevokedSource`).
+**ABI:** The propose-time check needs no ABI change (optionally a new error `RevokedSource`). A finalize-time check **does** change the ABI (stored ids or a new `finalize` signature).
 
-### H-04: One signer key registered under several `sourceId`s satisfies a multi-source quorum alone
-**Verified (PoC `test_H02_oneSignerManySourceIds`)**
-`src/ArkRegistry.sol:120-127` (no signer uniqueness), `src/ArkStateEngine.sol:119-121` (dedupes `sourceId`, not `signer`)
-
-**Description.** Source independence is enforced only by `sourceId` uniqueness inside a proposal. The registry lets the same `signer` back any number of `sourceId`s. The PoC configures `SOURCE_C` with signer A's key and reaches a `minSources = 2` quorum with one key.
-
-**Limits.** Deduping signers stops one *key* posing as many sources. It cannot stop one *operator* running many keys (a Sybil). On-chain, independence is only as strong as the subject creator's honesty about who controls each key (see the threat model, "creator is trusted for its subject").
-
-**Remediation.**
-- Engine: reject duplicate `item.signer` in the inner loop (`:119-121`).
-- Registry: maintain `signerSource[subjectId][signer]` and reject a signer already bound to another active `sourceId`.
-- Document that `minSources` counts creator-declared identities, not independent operators.
-
-**ABI:** Engine fix: none. Registry fix: optional new error/view.
-
-### H-05: `subjectId` is caller-chosen and first-come, so it can be squatted by front-running
-**Verified (PoC `test_H01_subjectIdSquatting`)**
+### H-04: `subjectId` is caller-chosen and first-come, so it can be squatted by front-running
+**Verified (PoC `test_H04_subjectIdSquatting`)**
 `src/ArkRegistry.sol:98-118`
 
 **Description.** `createSubject` is permissionless and accepts any unused `subjectId`. Subjects are naturally addressed by well-known ids such as `keccak256("production-api")`. An observer copies a pending `createSubject`, lands first, becomes `creator`, and fully controls the source set, the `active` flag and, through its sources, the state. The victim's transaction reverts with `AlreadyExists`. Consumers who compute the id from a human-readable name get the attacker's subject.
@@ -157,7 +148,7 @@ The cost is gas per challenge and nothing else. One actor can block every transi
 **Verified (PoC `test_M01_zeroChallengePeriod`)**
 `src/ArkRegistry.sol:79` (no bound), `src/ArkStateEngine.sol:145`, `:165`, `:190`
 
-With `challengePeriod = 0`, `challenge` always reverts with `ChallengeWindowClosed`, and `finalize` succeeds in the same block as `proposeTransition`. Combined with H-01, H-02 and H-04, this means "first valid-looking proposal wins instantly". The test policy's 30 s window is also unrealistic for monitoring bots once you account for RPC lag and timestamp tolerance (L-08).
+With `challengePeriod = 0`, `challenge` always reverts with `ChallengeWindowClosed`, and `finalize` succeeds in the same block as `proposeTransition`. Combined with H-01, H-02, H-03 and M-09, this means "first valid-looking proposal wins instantly". The test policy's 30 s window is also unrealistic for monitoring bots once you account for RPC lag and timestamp tolerance (L-08).
 
 **Remediation:** enforce `challengePeriod >= MIN_CHALLENGE_PERIOD` (minutes, not seconds) and `evidenceTTL >= challengePeriod`. If instant policies are wanted, make them an explicit, separately named policy class.
 **ABI:** No (validation only; possibly a new public constant).
@@ -168,7 +159,7 @@ With `challengePeriod = 0`, `challenge` always reverts with `ChallengeWindowClos
 
 **Description.**
 - `nonces[signer]` is shared across every subject and source the signer serves, and evidence must land in exact nonce order.
-- If one pre-signed item can never land (in the PoC, an unrelated subject's creator deactivates their subject), every later nonce for that signer is blocked on all subjects. A third-party creator can therefore censor a signer's evidence for other subjects.
+- If one pre-signed item cannot land (in the PoC, an unrelated subject's creator deactivates their subject), every later **pre-signed** item for that signer, on every subject, is stalled. The signer can recover only by coming back online and signing a fresh item at the stuck nonce. There is no no-op cancel, so that item must be a real evidence record for some active subject. The PoC shows both the stall and this recovery. A third-party creator can therefore delay, but not permanently censor, a signer's evidence stream for other subjects.
 - A signer who supersedes a signed-but-unsubmitted observation by re-signing the same nonce cannot revoke the old one. Whoever holds the old signature lands it first, and the new one reverts with `Replay`.
 - There is no `invalidateNonce`.
 
@@ -246,6 +237,23 @@ Deactivating a subject (the creator's only emergency brake) blocks new evidence 
 **Remediation:** add these fields to the events. Emit `bytes32[] evidenceIds` in `TransitionProposed` (about 32×32 bytes at most), or store them. Add `SubjectActiveSet(subjectId, active)`. Rename `upheld` to `proposalUpheld` or use an enum outcome.
 **ABI:** Yes (event signatures and topics).
 
+### M-09: One signer key registered under several `sourceId`s satisfies a multi-source quorum alone
+**Verified (PoC `test_M09_oneSignerManySourceIds`)**
+`src/ArkRegistry.sol:120-127` (no signer uniqueness), `src/ArkStateEngine.sol:119-121` (dedupes `sourceId`, not `signer`)
+
+*Severity rationale.* This needs the subject creator to register one key twice, and the creator is already fully trusted for its subject: a malicious creator could just as easily generate two keys. It is rated Medium, not High, because the real risk is **misconfiguration and consumer deception**. An operator reusing one monitoring key across "independent" source ids, or a consumer auditing `SourceConfigured` events, sees N sources where there is one key. The protocol can rule this out cheaply.
+
+**Description.** Source independence is enforced only by `sourceId` uniqueness inside a proposal. The registry lets the same `signer` back any number of `sourceId`s. The PoC configures `SOURCE_C` with signer A's key and reaches a `minSources = 2` quorum with one key.
+
+**Limits.** Deduping signers stops one *key* posing as many sources. It cannot stop one *operator* running many keys (a Sybil). On-chain, independence is only as strong as the subject creator's honesty about who controls each key (see the threat model, "creator is trusted for its subject").
+
+**Remediation.**
+- Engine: reject duplicate `item.signer` in the inner loop (`:119-121`).
+- Registry: maintain `signerSource[subjectId][signer]` and reject a signer already bound to another active `sourceId`.
+- Document that `minSources` counts creator-declared identities, not independent operators.
+
+**ABI:** Engine fix: none. Registry fix: optional new error/view.
+
 ---
 
 ## 5. Low
@@ -265,19 +273,19 @@ A staticcall to an address without code succeeds with empty returndata, so `resu
 - `proposeTransition` caps the evidence set at 32, but `registerPolicy` accepts `minEvidence` up to 65535.
 - `matching >= minEvidence >= minSources` always holds after `:127`, so `:130` can never revert. Because `sourceId`s are unique per set, `minSources` adds nothing beyond `minEvidence`.
 
-**Remediation:** require `minEvidence <= 32`. Either give `minSources` its own meaning (distinct *signers* or operators, see H-04) or drop it.
+**Remediation:** require `minEvidence <= 32`. Either give `minSources` its own meaning (distinct *signers* or operators, see M-09) or drop it.
 **ABI:** None for the validation. Dropping the field changes the `Policy` struct.
 
 ### L-03: Verifier return-bomb
 **Verified (PoC `test_L03_verifierReturnBombGasCost`; Slither `return-bomb`)**
 `src/ArkStateEngine.sol:139-142`
 
-The engine copies all returndata into memory. A verifier that returns `true` followed by about 160 KB raised `proposeTransition` gas from **337,572 to 478,184 (+140,612)** in the PoC. The verifier is chosen by the registry owner, so the impact is griefing proposers, not a bypass.
+The engine copies all returndata into memory. A verifier that returns `true` followed by about 160 KB raised `proposeTransition` gas from **337,572 to 478,184 (+140,612)** in the PoC. The bomb is bounded: the verifier pays for its own memory expansion inside the 150k cap, so the returndata it can produce (and the engine's copy cost) is capped at about the size measured here. The verifier is chosen by the registry owner, so the impact is griefing proposers, not a bypass.
 **Remediation:** use an assembly `staticcall`, require `returndatasize() == 32`, and copy only 32 bytes.
 **ABI:** No.
 
 ### L-04: Competing proposals race to `finalize`; losers stay `Pending` forever
-**Verified (PoC, part of `test_H03`)**
+**Verified (PoC, part of `test_H01_cherryPickDefeatsMinAgreementBps`)**
 `src/ArkStateEngine.sol:133-136`, `:187-195`
 
 Any number of proposals can exist for one `subjectVersion`. The first to be finalized wins, the rest revert with `StaleSubjectVersion` but keep status `Pending` indefinitely, and `proposals(...)` keeps reporting them as `Pending`. This confuses UIs and indexers and turns finalize into a race.
@@ -323,6 +331,14 @@ All windows use `block.timestamp` with one-second resolution and exact boundarie
 
 **Remediation:** policy minimums (M-01) and documentation. No code change.
 
+
+### L-09: The source set cannot be read or enumerated on-chain
+**Verified (read)**
+`src/ArkRegistry.sol:24` (`sources` is `private`), `:154-157`
+
+The only view is `isAuthorizedSource(subjectId, sourceId, signer)`, which requires knowing the signer in advance. There is no `getSource`, no count and no enumeration. Consumers, challengers and policy reviewers must rebuild the source set from `SourceConfigured` events through an indexer (TB5 in the threat model) to judge source independence (M-09), the H-01 denominator or a revocation (H-03).
+**Remediation:** add `getSource(subjectId, sourceId) returns (address signer, bool active)` and an active-source count (needed anyway for H-01 option a). Optionally add an enumerable source-id list per subject, capped.
+**ABI:** Yes (new views).
 ---
 
 ## 6. Informational
@@ -331,6 +347,7 @@ All windows use `block.timestamp` with one-second resolution and exact boundarie
   - `staticcall{gas: 150_000}` gets less gas when the caller passes less.
   - The PoC uses a deliberately unsafe verifier that returns `true` when its inner check runs out of gas. It sanity-checks that the verifier fails open at 60k and rejects at 150k.
   - It then sweeps the outer gas from 60,000 to 1,500,000 in 2,500 steps: **0 successful proposals**. When the verifier is starved, the 1/64 left to the engine cannot pay for the proposal's storage writes.
+  - **Scope of the claim:** this holds for verifiers that *burn* their forwarded gas before failing open, which is what the PoC models (the inner call runs out of gas). The engine also gets back whatever gas the verifier did not use. A verifier that fails open *cheaply* (for example `if (gasleft() < X) return true;`) would return most of its budget, and the engine could then pay for the writes. That case is a **hypothesis**: not tested, and plausibly exploitable.
   - This safety is incidental: it holds only while there are many SSTOREs after the call. **Recommendation:** add `if (gasleft() < 150_000 * 64 / 63 + buffer) revert` before the call so verifier behavior is gas-independent by construction.
 - **I-02: Signature malleability is handled. Verified (PoC `test_I02_vNormalisationNoReplay`).** Low-`s` is enforced (`ArkEvidence.sol:131`). `v ∈ {0,1}` is normalized to `{27,28}` (`:134`), so two byte encodings recover the same signer. Replay is still blocked because `evidenceId = keccak256(digest, signer)` does not depend on the signature bytes and the digest/nonce is consumed.
 - **I-03: EIP-712 digest matches the standard. Verified (PoC `test_I03_eip712DigestMatchesStandard`)** against Foundry's independent `eip712HashTypedData`. The domain separator is recomputed with live `block.chainid` (fork-safe) and `address(this)`, so cross-chain and cross-deployment replay is prevented. `subjectId` and `sourceId` are in the struct, so cross-subject and cross-source replay is prevented (verified by read).
@@ -350,7 +367,7 @@ All windows use `block.timestamp` with one-second resolution and exact boundarie
 | return-bomb | `ArkStateEngine.sol:139-141` | **True positive**, see L-03 |
 | timestamp (×5) | evidence/engine windows | Accepted by design; see L-08 and M-01 |
 | assembly | `ArkEvidence.sol:126-130` | Reviewed: correct calldata reads, length checked first |
-| cyclomatic-complexity | `proposeTransition` | Info; splitting it helps once H-01..H-04 checks are added |
+| cyclomatic-complexity | `proposeTransition` | Info; splitting it helps once the H-01..H-03 and M-09 checks are added |
 | low-level-calls | `ArkStateEngine.sol:139` | Intended; see L-01, L-03, I-01 |
 | missing-inheritance | `ArkStateEngine` | I-06 |
 | naming-convention | `IArkHub.PROTOCOL_VERSION` | Ignore |
@@ -362,6 +379,11 @@ Aderyn could not be run (`security/tools/aderyn.txt`).
 
 ## 7. Cross-cutting conclusions
 
-1. **Cryptographic validity is not truth.** Every check in `ArkEvidence` proves only that an authorized key signed a payload hash. Today the safety of a finalized state rests entirely on: (a) the subject creator's honesty about source independence, (b) at least one honest, funded and online challenger watching each subject, and (c) an honest, live resolver. C-01 breaks (b) and (c) for liveness. H-01 to H-04 widen the set of attacks that (b) must catch.
-2. **Who can push a false state today?** Without privileges, any proposer can push a minority, stale or revoked-key outcome (H-01, H-02, H-03) if no one challenges within `challengePeriod`. The subject creator can push any outcome by configuring sources it controls (by design: document it). The resolver cannot push a state, but together with any challenger it can censor any proposal.
-3. **Fixes before freezing the ABI:** C-01, H-01, H-02 (choose the option), H-05, M-02, M-05, M-06, M-07 and M-08 all change external signatures or events. H-03, H-04 (engine side), M-01, M-03, M-04, L-01 to L-03 and L-05 are internal.
+1. **Cryptographic validity is not truth.** Every check in `ArkEvidence` proves only that an authorized key signed a payload hash. Today the safety of a finalized state rests entirely on: (a) the subject creator's honesty about source independence, (b) at least one honest, funded and online challenger watching each subject, and (c) an honest, live resolver. C-01 breaks (b) and (c) for liveness. H-01 to H-03 and M-09 widen the set of attacks that (b) must catch.
+2. **Collusion thresholds.** Because of H-01, the effective threshold is **`minEvidence` colluding (or compromised) source keys in absolute terms**, not any fraction of the source set. `minAgreementBps` and `minSources` add nothing against a coordinated minority (L-02). `registerPolicy` accepts `minEvidence = 1`, which makes a single key sufficient. Beyond source keys:
+   - the subject creator alone can push any outcome (it controls the source set);
+   - any one challenger plus the resolver can censor any proposal;
+   - the resolver alone can stall every challenged proposal (C-01);
+   - the registry owner alone can create policies whose resolver or verifier it controls, but subjects must opt in.
+3. **Who can push a false state today?** Without privileges, any proposer can push a minority, stale or revoked-key outcome (H-01, H-02, H-03) if no one challenges within `challengePeriod`. The subject creator can push any outcome by configuring sources it controls (by design: document it). The resolver cannot push a state, but together with any challenger it can censor any proposal.
+4. **Fixes before freezing the ABI:** C-01, H-01, H-02 (if variant B, C or D), H-03 (finalize-time part), H-04, M-02, M-05, M-06, M-07, M-08 and L-09 all change external signatures, events, views or the typehash. H-02 variant A, H-03 (propose-time part), M-09 (engine side), M-01, M-03, M-04, L-01 to L-03 and L-05 are internal.

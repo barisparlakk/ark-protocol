@@ -181,8 +181,8 @@ contract ArkPass1PoC is Test {
 
     // --------------------------------------------------------------- findings
 
-    /// H-01: subjectId is caller-chosen and first-come; a front-runner becomes the creator.
-    function test_H01_subjectIdSquatting() public {
+    /// H-04: subjectId is caller-chosen and first-come; a front-runner becomes the creator.
+    function test_H04_subjectIdSquatting() public {
         bytes32 wanted = keccak256("victim-api");
         // Attacker copies the victim's pending createSubject calldata and lands first.
         vm.prank(attacker);
@@ -199,8 +199,8 @@ contract ArkPass1PoC is Test {
         assertTrue(registry.isAuthorizedSource(wanted, SOURCE_A, vm.addr(keyE)));
     }
 
-    /// H-02: one signer key registered under several sourceIds satisfies a "two source" quorum alone.
-    function test_H02_oneSignerManySourceIds() public {
+    /// M-09: one signer key registered under several sourceIds satisfies a "two source" quorum alone.
+    function test_M09_oneSignerManySourceIds() public {
         vm.prank(creator);
         registry.configureSource(SUBJECT, SOURCE_C, vm.addr(keyA), true); // same key as SOURCE_A
 
@@ -212,8 +212,8 @@ contract ArkPass1PoC is Test {
         assertEq(engine.getState(SUBJECT).currentState, OFFLINE);
     }
 
-    /// H-03: agreement is measured over the proposer-chosen set, so dissenting evidence is simply omitted.
-    function test_H03_cherryPickDefeatsMinAgreementBps() public {
+    /// H-01: agreement is measured over the proposer-chosen set, so dissenting evidence is simply omitted.
+    function test_H01_cherryPickDefeatsMinAgreementBps() public {
         bytes32 policy60 = keccak256("FIVE_SOURCE_60PCT");
         bytes32 subject5 = keccak256("five-source-api");
         vm.prank(owner);
@@ -255,8 +255,8 @@ contract ArkPass1PoC is Test {
         assertEq(uint8(_status(majority)), uint8(ArkStateEngine.ProposalStatus.Pending));
     }
 
-    /// H-04: free, unlimited challenges plus a full window reset on "upheld" freeze a subject indefinitely.
-    function test_H04_freeChallengeLoopAndResolverLiveness() public {
+    /// C-01: free, unlimited challenges plus a full window reset on "upheld" freeze a subject indefinitely.
+    function test_C01_freeChallengeLoopAndResolverLiveness() public {
         bytes32 e1 = _submit(keyA, SUBJECT, SOURCE_A, OFFLINE, "a");
         bytes32 e2 = _submit(keyB, SUBJECT, SOURCE_B, OFFLINE, "b");
         bytes32 p = engine.proposeTransition(SUBJECT, OFFLINE, _ids(e1, e2));
@@ -280,9 +280,9 @@ contract ArkPass1PoC is Test {
         assertEq(engine.getState(SUBJECT).version, 0);
     }
 
-    /// H-05: evidence is never consumed nor bound to a subject version; older evidence reverts a newer state.
+    /// H-02: evidence is never consumed nor bound to a subject version; older evidence reverts a newer state.
     /// Also shows evidence expiry is not rechecked in finalize.
-    function test_H05_staleEvidenceRollsBackNewerState() public {
+    function test_H02_staleEvidenceRollsBackNewerState() public {
         // t=1000: OFFLINE observed by A and B (validUntil = 1090).
         bytes32 o1 = _submit(keyA, SUBJECT, SOURCE_A, OFFLINE, "a-offline");
         bytes32 o2 = _submit(keyB, SUBJECT, SOURCE_B, OFFLINE, "b-offline");
@@ -309,8 +309,8 @@ contract ArkPass1PoC is Test {
         assertGt(block.timestamp, evidence.getEvidence(o1).validUntil);
     }
 
-    /// H-05b: after a challenge reset a proposal finalizes long after all of its evidence expired.
-    function test_H05b_finalizeLongAfterEvidenceExpiry() public {
+    /// H-02b: after a challenge reset a proposal finalizes long after all of its evidence expired.
+    function test_H02b_finalizeLongAfterEvidenceExpiry() public {
         bytes32 e1 = _submit(keyA, SUBJECT, SOURCE_A, OFFLINE, "a");
         bytes32 e2 = _submit(keyB, SUBJECT, SOURCE_B, OFFLINE, "b");
         bytes32 p = engine.proposeTransition(SUBJECT, OFFLINE, _ids(e1, e2));
@@ -326,8 +326,8 @@ contract ArkPass1PoC is Test {
         assertGt(block.timestamp, uint256(evidence.getEvidence(e1).validUntil) + 29 days);
     }
 
-    /// H-06: revoking or rotating a source does not invalidate evidence it already submitted.
-    function test_H06_revokedAndRotatedSourceEvidenceStillCounts() public {
+    /// H-03: revoking or rotating a source does not invalidate evidence it already submitted.
+    function test_H03_revokedAndRotatedSourceEvidenceStillCounts() public {
         bytes32 e1 = _submit(keyA, SUBJECT, SOURCE_A, OFFLINE, "a");
         bytes32 e2 = _submit(keyB, SUBJECT, SOURCE_B, OFFLINE, "b");
 
@@ -366,8 +366,8 @@ contract ArkPass1PoC is Test {
         assertEq(engine.getState(subject0).currentState, OFFLINE);
     }
 
-    /// M-02: per-signer global sequential nonce. A signer serving two subjects is blocked when the
-    /// other subject's creator deactivates it, and a superseding re-sign of the same nonce can be raced.
+    /// M-02: per-signer global sequential nonce. A signer's pre-signed queue for one subject is stalled
+    /// when another subject's creator deactivates theirs; a superseding re-sign of the same nonce can be raced.
     function test_M02_nonceHeadOfLineBlockingAcrossSubjects() public {
         bytes32 other = keccak256("other-api");
         address otherCreator = makeAddr("otherCreator");
@@ -386,8 +386,14 @@ contract ArkPass1PoC is Test {
         vm.expectRevert(ArkEvidence.InvalidEvidence.selector);
         evidence.submitEvidence(other, SOURCE_A, "x", HEALTHY, o0, u0, 0, sig0);
 
-        // So signer A's evidence for SUBJECT is blocked too, and there is no cancel/skip.
+        // So signer A's pre-signed nonce-1 evidence for SUBJECT is stuck behind it.
         vm.expectRevert(ArkEvidence.Replay.selector);
+        evidence.submitEvidence(SUBJECT, SOURCE_A, "y", OFFLINE, o1, u1, 1, sig1);
+
+        // Recovery needs the signer back online to sign and land a real (not no-op) filler record at
+        // nonce 0 for some active subject; there is no cancel/skip primitive.
+        (bytes memory filler, uint64 oF, uint64 uF) = _sign(keyA, SUBJECT, SOURCE_A, HEALTHY, "filler", 0);
+        evidence.submitEvidence(SUBJECT, SOURCE_A, "filler", HEALTHY, oF, uF, 0, filler);
         evidence.submitEvidence(SUBJECT, SOURCE_A, "y", OFFLINE, o1, u1, 1, sig1);
     }
 
@@ -457,9 +463,10 @@ contract ArkPass1PoC is Test {
         assertEq(registry.getPolicy(keccak256("MIN33")).minEvidence, 33);
     }
 
-    /// Info: 63/64 gas starvation of the verifier is NOT exploitable today. A fail-open verifier is
-    /// rejected at every outer gas limit because, when the verifier is starved, the 1/64 left to the
-    /// engine cannot pay for the proposal's storage writes.
+    /// I-01: 63/64 gas starvation is not exploitable for a fail-open verifier that BURNS its forwarded gas
+    /// (inner call runs out of gas): it is rejected at every outer gas limit, because the engine is left
+    /// with ~1/64 and cannot pay for the proposal's storage writes. A verifier that fails open cheaply
+    /// (e.g. on a gasleft() check) returns unused gas and is NOT covered by this test.
     function test_I01_verifierGasStarvationFailsClosed() public {
         FailOpenVerifier fo = new FailOpenVerifier();
         // Sanity: the verifier really does fail open when starved, and rejects with the full 150k budget.
