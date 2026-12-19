@@ -1,53 +1,87 @@
 # ARK Protocol v0.1 — Storage Layout
 
-This document records the intended logical storage layout. Exact compiler-assigned slots must be checked from the compiled build-info output before deployment.
+Generated from `forge inspect <Contract> storageLayout` (forge 1.10.1, solc 0.8.24, via_ir, optimizer 200)
+and the `--json` struct member layout. Re-run both before every deployment and diff against this file.
+
+Constants and immutables use no storage slots:
+
+| Contract | Constant / immutable |
+|---|---|
+| ArkHub | `PROTOCOL_VERSION = 1` |
+| ArkRegistry | `MAX_STATES_PER_SCHEMA = 32`, `MAX_SOURCES_PER_SUBJECT = 16`, `MAX_DURATION = 30 days` |
+| ArkEvidence | `EVIDENCE_TYPEHASH`, `registry`, cached EIP-712 chain id / separator / address |
+| ArkStateEngine | `VERIFIER_GAS_LIMIT = 150_000`, `registry`, `evidence` |
 
 ## ArkHub
 
-| Variable | Type | Purpose |
+| Slot | Name | Type |
 |---|---|---|
-| owner | address | Module administration |
-| PROTOCOL_VERSION | uint256 constant | Protocol version |
-| registry | address | Registry module |
-| evidence | address | Evidence module |
-| stateEngine | address | State engine module |
+| 0 | owner | address |
+| 1 | pendingOwner | address |
+| 2 | registry | address |
+| 3 | evidence | address |
+| 4 | stateEngine | address |
 
 ## ArkRegistry
 
-| Mapping | Key | Value | Purpose |
+| Slot | Name | Type | Purpose |
 |---|---|---|---|
-| schemas | schemaId | Schema | Immutable schema definition |
-| allowedStates | schemaId, stateId | bool | Valid states for schema |
-| policies | policyId | Policy | Immutable policy configuration |
-| subjects | subjectId | Subject | Subject metadata and ownership |
-| sources | subjectId, sourceId | Source | Authorized signer identity |
+| 0 | owner | address | Curates schemas and policies |
+| 1 | pendingOwner | address | Two-step ownership transfer |
+| 2 | _schemas | mapping(bytes32 => Schema) | Immutable schema header |
+| 3 | _schemaStates | mapping(bytes32 => bytes32[]) | Ordered state list (≤ 32) |
+| 4 | _allowedStates | mapping(bytes32 => mapping(bytes32 => bool)) | O(1) state membership |
+| 5 | _policies | mapping(bytes32 => Policy) | Immutable policies |
+| 6 | _successors | mapping(bytes32 => bytes32) | Policy lineage (one successor per version) |
+| 7 | _subjects | mapping(bytes32 => Subject) | Subject header |
+| 8 | _sources | mapping(bytes32 => mapping(bytes32 => Source)) | Source config per subject |
+| 9 | _sourceIds | mapping(bytes32 => bytes32[]) | Ordered source ids per subject (≤ 16, never shrinks) |
+| 10 | _signerSource | mapping(bytes32 => mapping(address => bytes32)) | Active signer → source binding |
+
+Struct packing:
+
+| Struct | Slots | Layout |
+|---|---|---|
+| Schema | 2 | `[0] initialState` · `[1] stateCount u8, exists` |
+| Policy | 6 | `[0] schemaId` · `[1] familyId` · `[2] previousPolicyId` · `[3] version u32, minParticipants u16, minAgreeing u16, minAgreementBps u16, evidenceTTL u32, challengePeriod u32, resolutionTimeout u32` · `[4] verifier` · `[5] resolver, exists` |
+| Subject | 4 | `[0] creator, createdAt u64, sourceCount u8, active, exists` · `[1] schemaId` · `[2] policyId` · `[3] metadataHash` |
+| Source | 1 | `[0] signer, activeSince u64, active, exists` |
 
 ## ArkEvidence
 
-| Mapping | Key | Value | Purpose |
+| Slot | Name | Type | Purpose |
 |---|---|---|---|
-| nonces | signer | uint256 | EIP-712 replay protection |
-| evidenceRecords | evidenceId | EvidenceRecord | On-chain evidence commitment |
-| digestUsed | digest | bool | Duplicate signed payload protection |
+| 0 | nonces | mapping(address => uint256) | Per-signer sequential nonce |
+| 1 | _records | mapping(bytes32 => EvidenceRecord) | Evidence commitments by evidenceId |
+| 2 | latestEvidenceId | mapping(bytes32 => mapping(bytes32 => bytes32)) | Latest evidence per (subject, source) |
 
-Raw payload bytes are intentionally not stored on-chain. `evidenceHash` commits to the off-chain payload.
+| Struct | Slots | Layout |
+|---|---|---|
+| EvidenceRecord | 6 | `[0] subjectId` · `[1] sourceId` · `[2] evidenceHash` · `[3] outcome` · `[4] signer, observedAt u64, exists` · `[5] validUntil u64, nonce u64` |
+
+Raw payload bytes are never stored on-chain; `evidenceHash` commits to the off-chain payload.
 
 ## ArkStateEngine
 
-| Mapping | Key | Value | Purpose |
+| Slot | Name | Type | Purpose |
 |---|---|---|---|
-| states | subjectId | StateRecord | Current finalized state |
-| proposals | proposalId | Proposal | Transition lifecycle |
-| subjectProposalNonce | subjectId | uint256 | Unique proposal derivation |
+| 0 | _states | mapping(bytes32 => StateRecord) | Finalized state per subject |
+| 1 | _proposals | mapping(bytes32 => Proposal) | Proposal lifecycle |
+
+| Struct | Slots | Layout |
+|---|---|---|
+| StateRecord | 3 | `[0] currentState` · `[1] version u64, lastTransitionAt u64, initialized` · `[2] lastTransitionId` |
+| Proposal | 7 | `[0] subjectId` · `[1] policyId` · `[2] fromState` · `[3] toState` · `[4] evidenceRoot` · `[5] subjectVersion u64, proposedAt u64, challengeDeadline u64, expiresAt u64` · `[6] proposer, challengedAt u64, status u8, participants u8, agreeing u8` |
 
 ## Storage isolation
 
-State is keyed by `subjectId`; there is no global state counter updated during every subject operation. This is intended to reduce unrelated storage contention under Monad's parallel execution model.
+All protocol state is keyed by `subjectId` (or by ids derived from it). There is no global counter
+written by every subject operation, so unrelated subjects do not contend on the same slots. The only
+cross-subject slot written on the hot path is `ArkEvidence.nonces[signer]`, shared by a signer that
+serves several subjects. No correctness property depends on Monad parallel-execution behaviour.
 
 ## Deployment review
 
-Before deploying:
-1. Run `forge build --build-info`.
-2. Inspect compiler storage-layout output for every contract.
-3. Confirm no unexpected slot packing or layout changes.
-4. Record compiler version and bytecode hashes in the deployment manifest.
+1. `forge inspect <Contract> storageLayout` and `--json` for every contract; diff against this file.
+2. Confirm compiler settings (solc 0.8.24, via_ir, optimizer 200) match `foundry.toml`.
+3. Record bytecode hashes in the deployment manifest.
