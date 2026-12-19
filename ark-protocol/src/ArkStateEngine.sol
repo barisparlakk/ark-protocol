@@ -332,6 +332,9 @@ contract ArkStateEngine is IArkStateEngine {
         bytes memory data = abi.encodeCall(
             IArkVerifier.verify, (proposalId, subjectId, fromState, toState, evidenceIds)
         );
+        // EXTCODESIZE warms the verifier account, so the cold-access surcharge (repriced on some
+        // chains, e.g. Monad) is paid here and not taken out of the verifier's budget below.
+        if (verifier.code.length == 0) revert VerifierRejected(verifier);
         uint256 required = (VERIFIER_GAS_LIMIT * 64) / 63 + _VERIFIER_GAS_RESERVE;
         uint256 available = gasleft();
         if (available < required) revert InsufficientGasForVerifier(available, required);

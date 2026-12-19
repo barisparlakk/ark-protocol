@@ -254,7 +254,8 @@ EIP-2098 64-byte signatures and `v ∈ {0, 1}` are rejected. Nonces are strictly
 
 `verify(bytes32 proposalId, bytes32 subjectId, bytes32 fromState, bytes32 toState, bytes32[] evidenceIds) view → bool`
 
-Called with exactly `VERIFIER_GAS_LIMIT` gas via `staticcall`. The engine first requires
+Called with exactly `VERIFIER_GAS_LIMIT` gas via `staticcall`. The engine first checks the verifier
+has code (which also warms the account, so cold-access pricing does not eat into the budget), then requires
 `gasleft() >= 150_000 * 64 / 63 + 10_000` (else `InsufficientGasForVerifier`), so a caller cannot
 starve the verifier. Only 32 bytes of returndata are copied. The proposal is accepted only if the call
 succeeds, `returndatasize == 32` and the word equals `1`; any revert, out-of-gas, empty, longer or
@@ -284,7 +285,7 @@ non-bool return yields `VerifierRejected(verifier)`.
 
 ## Appendix: selectors and topics
 
-Generated with `forge inspect <Interface> methodIdentifiers|events|errors`. Event column shows the first 4 bytes of topic0.
+Produced by `forge inspect <Interface> methodIdentifiers|events|errors`. Events list the full 32-byte topic0.
 
 
 ### IArkRegistry
@@ -316,14 +317,14 @@ Generated with `forge inspect <Interface> methodIdentifiers|events|errors`. Even
 | function | `0xada47907` | `setSubjectActive(bytes32,bool)` |
 | function | `0x6b34a958` | `sourceOfSigner(bytes32,address)` |
 | function | `0xf2fde38b` | `transferOwnership(address)` |
-| event | `0x38d16b8c` | `OwnershipTransferStarted(address,address)` |
-| event | `0x8be0079c` | `OwnershipTransferred(address,address)` |
-| event | `0x2924cb6c` | `PolicyRegistered(bytes32,bytes32,bytes32,bytes32,uint32,IArkRegistry.Policy)` |
-| event | `0x9b9ec72c` | `SchemaRegistered(bytes32,bytes32,bytes32[])` |
-| event | `0x2cc2197f` | `SourceConfigured(bytes32,bytes32,address,address,bool,uint64)` |
-| event | `0xd44fe85a` | `SubjectActiveSet(bytes32,bool)` |
-| event | `0xe7abf83b` | `SubjectCreated(bytes32,address,bytes32,bytes32,bytes32,bytes32)` |
-| event | `0x2b8a3f03` | `SubjectPolicyMigrated(bytes32,bytes32,bytes32)` |
+| event | `0x38d16b8cac22d99fc7c124b9cd0de2d3fa1faef420bfe791d8c362d765e22700` | `OwnershipTransferStarted(address,address)` |
+| event | `0x8be0079c531659141344cd1fd0a4f28419497f9722a3daafe3b4186f6b6457e0` | `OwnershipTransferred(address,address)` |
+| event | `0x2924cb6ce3b7cbc8a91a699cbee45b3a78e8905eef0d5dd87237c6b97ebfadc1` | `PolicyRegistered(bytes32,bytes32,bytes32,bytes32,uint32,IArkRegistry.Policy)` |
+| event | `0x9b9ec72cffada46fe667ffb073feb337ca9b94d85e8ec8a36056230d902e4e99` | `SchemaRegistered(bytes32,bytes32,bytes32[])` |
+| event | `0x2cc2197f9db03ff224787c57fac18f9af0212d3b8cf3c38bde63e0f114d8e559` | `SourceConfigured(bytes32,bytes32,address,address,bool,uint64)` |
+| event | `0xd44fe85aed712f1c0e2c65c3916892f1fe3c6027d27755dc8db13ee669d81dc7` | `SubjectActiveSet(bytes32,bool)` |
+| event | `0xe7abf83b6328469aa84c3089377fec712f54dd749a937ef38143428d95ffd682` | `SubjectCreated(bytes32,address,bytes32,bytes32,bytes32,bytes32)` |
+| event | `0x2b8a3f035722e4e88f7ea5582bb47524b2dc7a86d4e1afdab1c4af736e90bc56` | `SubjectPolicyMigrated(bytes32,bytes32,bytes32)` |
 | error | `0x86043a59` | `InvalidMigration(bytes32,bytes32)` |
 | error | `0xd06b96b1` | `InvalidPolicy()` |
 | error | `0xbf37b20e` | `InvalidSchema()` |
@@ -354,7 +355,7 @@ Generated with `forge inspect <Interface> methodIdentifiers|events|errors`. Even
 | function | `0x7ecebe00` | `nonces(address)` |
 | function | `0x7b103999` | `registry()` |
 | function | `0xe1e37836` | `submitEvidence(bytes32,bytes32,bytes32,bytes32,uint64,uint64,uint256,bytes)` |
-| event | `0x49059574` | `EvidenceSubmitted(bytes32,bytes32,bytes32,address,bytes32,bytes32,uint64,uint64,uint256)` |
+| event | `0x49059574c98a80ac74b0e99b00c14f9ead81888f2c09dfecee37443e3d00bde0` | `EvidenceSubmitted(bytes32,bytes32,bytes32,address,bytes32,bytes32,uint64,uint64,uint256)` |
 | error | `0x7b93d08b` | `DuplicateEvidence(bytes32)` |
 | error | `0x8348a9ba` | `EvidenceTTLExceeded(uint256,uint256)` |
 | error | `0xee4b1fae` | `InvalidEvidenceHash()` |
@@ -385,12 +386,12 @@ Generated with `forge inspect <Interface> methodIdentifiers|events|errors`. Even
 | function | `0x1aa5ca6e` | `proposeTransition(bytes32,bytes32)` |
 | function | `0x7b103999` | `registry()` |
 | function | `0x7d89122d` | `resolveChallenge(bytes32,bool)` |
-| event | `0xde81a58a` | `ChallengeResolved(bytes32,bytes32,address,bool,uint64,uint64)` |
-| event | `0x7130065e` | `ProposalExpired(bytes32,bytes32,IArkStateEngine.ExpiryReason)` |
-| event | `0x5a2d5c14` | `StateInitialized(bytes32,bytes32)` |
-| event | `0xaa7f72cc` | `StateTransitioned(bytes32,bytes32,address,bytes32,bytes32,uint64)` |
-| event | `0x420c2205` | `TransitionChallenged(bytes32,bytes32,address,bytes32,uint64)` |
-| event | `0x82088bc7` | `TransitionProposed(bytes32,bytes32,address,bytes32,uint64,bytes32,bytes32,bytes32,bytes32[],uint8,uint8,uint64,uint64)` |
+| event | `0xde81a58a784a7404709284d7ac5322286f1584d91db2b340cb4d6f2a7b8911ad` | `ChallengeResolved(bytes32,bytes32,address,bool,uint64,uint64)` |
+| event | `0x7130065e94748dc5844c359a625f53049191107704eac024429da21e451e8b26` | `ProposalExpired(bytes32,bytes32,IArkStateEngine.ExpiryReason)` |
+| event | `0x5a2d5c14c98e2ef4bacc8d1461ffcc0fb9890567d3a3ea3dc0b59096cffb4f39` | `StateInitialized(bytes32,bytes32)` |
+| event | `0xaa7f72cc4e08df35e8f251371d900573f9e8b77fbc4c13368dcbee80e79122cb` | `StateTransitioned(bytes32,bytes32,address,bytes32,bytes32,uint64)` |
+| event | `0x420c220598f8dd43af0db003f21e1df502f2b70ae5f3696a4c53766ed289a75b` | `TransitionChallenged(bytes32,bytes32,address,bytes32,uint64)` |
+| event | `0x82088bc79c46f0a577538436676def001172cce49f4f4a73c1d909b92dcba62d` | `TransitionProposed(bytes32,bytes32,address,bytes32,uint64,bytes32,bytes32,bytes32,bytes32[],uint8,uint8,uint64,uint64)` |
 | error | `0xc4da3f01` | `AlreadyChallenged(bytes32)` |
 | error | `0xafc1e9a8` | `ChallengeWindowActive(uint64)` |
 | error | `0x7080c4c8` | `ChallengeWindowClosed(uint64)` |
@@ -426,9 +427,9 @@ Generated with `forge inspect <Interface> methodIdentifiers|events|errors`. Even
 | function | `0xa8336a06` | `setModules(address,address,address)` |
 | function | `0xa930f257` | `stateEngine()` |
 | function | `0xf2fde38b` | `transferOwnership(address)` |
-| event | `0xbe59b1ad` | `ModuleUpdated(bytes32,address,address)` |
-| event | `0x38d16b8c` | `OwnershipTransferStarted(address,address)` |
-| event | `0x8be0079c` | `OwnershipTransferred(address,address)` |
+| event | `0xbe59b1ad7b24549601b98854029a8be9cd632ee55e4472692aa2542e668496e0` | `ModuleUpdated(bytes32,address,address)` |
+| event | `0x38d16b8cac22d99fc7c124b9cd0de2d3fa1faef420bfe791d8c362d765e22700` | `OwnershipTransferStarted(address,address)` |
+| event | `0x8be0079c531659141344cd1fd0a4f28419497f9722a3daafe3b4186f6b6457e0` | `OwnershipTransferred(address,address)` |
 | error | `0x8e4a23d6` | `Unauthorized(address)` |
 | error | `0xd92e233d` | `ZeroAddress()` |
 
