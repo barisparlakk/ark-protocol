@@ -97,6 +97,7 @@
       "minAgreeing": 2,
       "minAgreementBps": 6000,
       "minParticipants": 2,
+      "minParticipationBps": 0,
       "name": "API_HEALTH_V1/policy/v1",
       "policyId": "0xa3de7b02b12aaeb61ac01731bd08d6de7403929732993546124c088c56e39795",
       "previousPolicyId": "0x0000000000000000000000000000000000000000000000000000000000000000",

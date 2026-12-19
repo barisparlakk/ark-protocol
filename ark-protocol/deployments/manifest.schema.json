@@ -379,7 +379,7 @@
         },
         "resolver": {
           "$ref": "#/$defs/address",
-          "description": "Policy resolver; resolves challenges within resolutionTimeout."
+          "description": "Policy resolver; upholds or dismisses challenges within resolutionTimeout (cannot challenge)."
         },
         "metadataHash": {
           "$ref": "#/$defs/bytes32"
@@ -429,6 +429,7 @@
             "minParticipants",
             "minAgreeing",
             "minAgreementBps",
+            "minParticipationBps",
             "evidenceTTL",
             "challengePeriod",
             "resolutionTimeout",
@@ -467,14 +468,21 @@
               "exclusiveMinimum": 5000,
               "maximum": 10000
             },
+            "minParticipationBps": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 10000,
+              "description": "Minimum participants as a share of active sources in basis points (participants * 10000 >= activeSources * minParticipationBps). 0 disables the check."
+            },
             "evidenceTTL": {
               "type": "integer",
-              "minimum": 1,
-              "maximum": 2592000
+              "minimum": 60,
+              "maximum": 2592000,
+              "description": "Must be >= challengePeriod (enforced on-chain by ArkRegistry.registerPolicy)."
             },
             "challengePeriod": {
               "type": "integer",
-              "minimum": 1,
+              "minimum": 60,
               "maximum": 2592000
             },
             "resolutionTimeout": {
