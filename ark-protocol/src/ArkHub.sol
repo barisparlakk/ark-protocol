@@ -1,30 +1,31 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.24;
 
-/// @notice Minimal protocol directory. Module changes are owner-controlled.
-contract ArkHub {
-    address public owner;
+import {IArkHub} from "./interfaces/IArkHub.sol";
+
+/// @title ArkHub
+/// @notice Protocol directory: the canonical place clients look up module addresses.
+/// @dev The hub holds no protocol state and has no privileges over the modules. Each module has
+///      its own administration (the registry has its own owner), so the deployer is expected to
+///      give the hub and the registry the same owner. Ownership transfer is two-step.
+contract ArkHub is IArkHub {
     uint256 public constant PROTOCOL_VERSION = 1;
 
+    address public owner;
+    address public pendingOwner;
     address public registry;
     address public evidence;
     address public stateEngine;
 
-    event ModuleUpdated(bytes32 indexed module, address indexed previous, address indexed current);
-    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
-
-    error Unauthorized();
-    error ZeroAddress();
+    modifier onlyOwner() {
+        if (msg.sender != owner) revert Unauthorized(msg.sender);
+        _;
+    }
 
     constructor(address initialOwner) {
         if (initialOwner == address(0)) revert ZeroAddress();
         owner = initialOwner;
         emit OwnershipTransferred(address(0), initialOwner);
-    }
-
-    modifier onlyOwner() {
-        if (msg.sender != owner) revert Unauthorized();
-        _;
     }
 
     function setModules(address registry_, address evidence_, address stateEngine_) external onlyOwner {
@@ -39,9 +40,18 @@ contract ArkHub {
         stateEngine = stateEngine_;
     }
 
+    /// @notice Starts a two-step ownership transfer. Passing address(0) cancels a pending transfer.
+    // address(0) intentionally cancels a pending transfer.
+    // forge-lint: disable-next-item(missing-zero-check)
     function transferOwnership(address newOwner) external onlyOwner {
-        if (newOwner == address(0)) revert ZeroAddress();
-        emit OwnershipTransferred(owner, newOwner);
-        owner = newOwner;
+        pendingOwner = newOwner;
+        emit OwnershipTransferStarted(owner, newOwner);
+    }
+
+    function acceptOwnership() external {
+        if (msg.sender != pendingOwner) revert Unauthorized(msg.sender);
+        emit OwnershipTransferred(owner, msg.sender);
+        owner = msg.sender;
+        pendingOwner = address(0);
     }
 }
