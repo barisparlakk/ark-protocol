@@ -1,0 +1,331 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ARK Protocol deployment manifest",
+  "description": "deployments/<chainId>.json (finalized) or deployments/<chainId>.pending.json (status simulated). See docs/deployment.md.",
+  "type": "object",
+  "required": [
+    "manifestVersion",
+    "status",
+    "chainId",
+    "deployer",
+    "owners",
+    "contracts",
+    "simulatedAt"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "manifestVersion": {
+      "const": 1
+    },
+    "status": {
+      "enum": [
+        "simulated",
+        "local-anvil",
+        "broadcast"
+      ],
+      "description": "simulated: script output only, nothing confirmed on any chain. local-anvil: confirmed on a local anvil node (chain 31337). broadcast: confirmed on a public network."
+    },
+    "chainId": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "rpcAlias": {
+      "type": "string",
+      "description": "foundry.toml rpc_endpoints alias used to finalize, 'anvil', or 'custom'. Never a URL."
+    },
+    "deployer": {
+      "$ref": "#/$defs/address"
+    },
+    "owners": {
+      "type": "object",
+      "required": [
+        "registry",
+        "hub"
+      ],
+      "properties": {
+        "registry": {
+          "$ref": "#/$defs/address"
+        },
+        "hub": {
+          "$ref": "#/$defs/address"
+        }
+      },
+      "additionalProperties": false
+    },
+    "contracts": {
+      "type": "object",
+      "required": [
+        "ArkRegistry",
+        "ArkEvidence",
+        "ArkStateEngine",
+        "ArkHub"
+      ],
+      "properties": {
+        "ArkRegistry": {
+          "$ref": "#/$defs/contract"
+        },
+        "ArkEvidence": {
+          "$ref": "#/$defs/contract"
+        },
+        "ArkStateEngine": {
+          "$ref": "#/$defs/contract"
+        },
+        "ArkHub": {
+          "$ref": "#/$defs/contract"
+        }
+      },
+      "additionalProperties": false
+    },
+    "wiring": {
+      "type": "object",
+      "required": [
+        "setModulesTx"
+      ],
+      "properties": {
+        "setModulesTx": {
+          "$ref": "#/$defs/tx"
+        }
+      },
+      "additionalProperties": false
+    },
+    "build": {
+      "type": "object",
+      "required": [
+        "compiler",
+        "optimizer",
+        "optimizerRuns",
+        "viaIR",
+        "evmVersion"
+      ],
+      "properties": {
+        "compiler": {
+          "type": "string",
+          "pattern": "^solc [0-9]+\\.[0-9]+\\.[0-9]+$"
+        },
+        "optimizer": {
+          "type": "boolean"
+        },
+        "optimizerRuns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "viaIR": {
+          "type": "boolean"
+        },
+        "evmVersion": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "git": {
+      "type": "object",
+      "required": [
+        "commit",
+        "dirty"
+      ],
+      "properties": {
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "dirty": {
+          "type": "boolean",
+          "description": "src/, script/ or foundry.toml had uncommitted changes at finalize time."
+        }
+      },
+      "additionalProperties": false
+    },
+    "simulatedAt": {
+      "type": "integer",
+      "description": "block.timestamp seen by the deploy script (unix seconds)."
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "UTC time the manifest was finalized."
+    }
+  },
+  "additionalProperties": false,
+  "if": {
+    "properties": {
+      "status": {
+        "const": "simulated"
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "contracts": {
+        "properties": {
+          "ArkRegistry": {
+            "$ref": "#/$defs/simulatedContract"
+          },
+          "ArkEvidence": {
+            "$ref": "#/$defs/simulatedContract"
+          },
+          "ArkStateEngine": {
+            "$ref": "#/$defs/simulatedContract"
+          },
+          "ArkHub": {
+            "$ref": "#/$defs/simulatedContract"
+          }
+        }
+      }
+    },
+    "not": {
+      "anyOf": [
+        {
+          "required": [
+            "wiring"
+          ]
+        },
+        {
+          "required": [
+            "timestamp"
+          ]
+        }
+      ]
+    }
+  },
+  "else": {
+    "required": [
+      "rpcAlias",
+      "wiring",
+      "build",
+      "git",
+      "timestamp"
+    ],
+    "properties": {
+      "contracts": {
+        "properties": {
+          "ArkRegistry": {
+            "$ref": "#/$defs/finalizedContract"
+          },
+          "ArkEvidence": {
+            "$ref": "#/$defs/finalizedContract"
+          },
+          "ArkStateEngine": {
+            "$ref": "#/$defs/finalizedContract"
+          },
+          "ArkHub": {
+            "$ref": "#/$defs/finalizedContract"
+          }
+        }
+      }
+    },
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "status": {
+              "const": "local-anvil"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "chainId": {
+              "const": 31337
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "chainId": {
+              "not": {
+                "const": 31337
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "$defs": {
+    "address": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]{40}$"
+    },
+    "bytes32": {
+      "type": "string",
+      "pattern": "^0x[0-9a-f]{64}$"
+    },
+    "tx": {
+      "type": "object",
+      "required": [
+        "hash",
+        "blockNumber"
+      ],
+      "properties": {
+        "hash": {
+          "$ref": "#/$defs/bytes32"
+        },
+        "blockNumber": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "contract": {
+      "type": "object",
+      "required": [
+        "address",
+        "runtimeCodehash"
+      ],
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/address"
+        },
+        "runtimeCodehash": {
+          "$ref": "#/$defs/bytes32",
+          "description": "keccak256 of the deployed runtime code (EXTCODEHASH), immutables filled in. Check with `cast codehash`."
+        },
+        "artifactDeployedBytecodeKeccak256": {
+          "$ref": "#/$defs/bytes32",
+          "description": "keccak256 of the compiler artifact's deployedBytecode, immutables zeroed. Equals runtimeCodehash when hasImmutables is false."
+        },
+        "hasImmutables": {
+          "type": "boolean"
+        },
+        "deployTx": {
+          "$ref": "#/$defs/tx"
+        }
+      },
+      "additionalProperties": false
+    },
+    "simulatedContract": {
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "deployTx"
+            ]
+          },
+          {
+            "required": [
+              "artifactDeployedBytecodeKeccak256"
+            ]
+          },
+          {
+            "required": [
+              "hasImmutables"
+            ]
+          }
+        ]
+      }
+    },
+    "finalizedContract": {
+      "required": [
+        "address",
+        "runtimeCodehash",
+        "artifactDeployedBytecodeKeccak256",
+        "hasImmutables",
+        "deployTx"
+      ]
+    }
+  }
+}

@@ -1,0 +1,5 @@
+# Intermediate output of script/Deploy.s.sol; never a record of a real deployment.
+*.pending.json
+*.json.tmp
+# Local anvil manifests are throwaway. A committed reference lives in 31337.example.json.
+31337.json
