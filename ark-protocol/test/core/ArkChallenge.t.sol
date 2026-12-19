@@ -99,8 +99,8 @@ contract ArkChallengeTest is ArkTestBase {
         engine.challenge(missing, REASON);
     }
 
-    /// Each stakeholder may challenge once; others may still challenge after a dismissal, as long
-    /// as the original deadline has not passed.
+    /// Each stakeholder may challenge once; others may still challenge after a dismissal while the
+    /// paused-clock deadline (`proposedAt + challengePeriod + pausedDuration`) has not passed.
     function test_challenge_oncePerStakeholder() public {
         vm.prank(creator);
         engine.challenge(pid, REASON);
@@ -136,8 +136,8 @@ contract ArkChallengeTest is ArkTestBase {
         engine.challenge(p2, REASON);
     }
 
-    /// Challenges stay closed after the original deadline, even if a late dismissal moved
-    /// `challengeDeadline` forward.
+    /// Pausing the challenge clock preserves the remaining window across dismissal; challenges
+    /// close once the effective deadline (`proposedAt + challengePeriod + pausedDuration`) arrives.
     function test_challenge_closedAfterOriginalDeadline() public {
         uint64 original = _proposal(pid).challengeDeadline;
         _warp(original - 1);
@@ -146,10 +146,19 @@ contract ArkChallengeTest is ArkTestBase {
         _warp(original + 10);
         vm.prank(resolver);
         engine.dismissChallenge(pid);
-        assertEq(_proposal(pid).challengeDeadline, original + 10);
+        // 1 second remained before the challenge and 11 seconds were paused -> deadline shifts to original + 11.
+        uint64 effective = original + 11;
+        assertEq(_proposal(pid).challengeDeadline, effective);
 
+        // One second remains at dismissal, so another stakeholder can still challenge.
+        uint256 snap = vm.snapshotState();
         vm.prank(signerC);
-        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.ChallengeWindowClosed.selector, original));
+        engine.challenge(pid, REASON);
+        vm.revertToState(snap);
+
+        _warp(effective);
+        vm.prank(signerC);
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.ChallengeWindowClosed.selector, effective));
         engine.challenge(pid, REASON);
     }
 
@@ -176,8 +185,8 @@ contract ArkChallengeTest is ArkTestBase {
         engine.proposeTransition(subject, OFFLINE);
     }
 
-    /// An early dismissal does not shorten the window: finalize still waits for the original
-    /// deadline, and the finalization window is unchanged.
+    /// An early dismissal pauses the challenge clock during `Challenged`, shifting `challengeDeadline`
+    /// and `expiresAt` forward by the paused duration so no stakeholder loses Pending time.
     function test_resolve_dismissalKeepsOriginalWindow() public {
         IArkStateEngine.Proposal memory before = _proposal(pid);
         _skip(5);
@@ -185,27 +194,28 @@ contract ArkChallengeTest is ArkTestBase {
         engine.challenge(pid, REASON);
         _skip(5);
 
+        uint64 expectedDeadline = before.challengeDeadline + 5;
+        uint64 expectedExpires = before.expiresAt + 5;
         vm.expectEmit(address(engine));
-        emit IArkStateEngine.ChallengeResolved(
-            pid, subject, resolver, false, before.challengeDeadline, before.expiresAt
-        );
+        emit IArkStateEngine.ChallengeResolved(pid, subject, resolver, false, expectedDeadline, expectedExpires);
         vm.prank(resolver);
         engine.dismissChallenge(pid);
 
         IArkStateEngine.Proposal memory p = _proposal(pid);
         assertEq(uint8(p.status), uint8(IArkStateEngine.ProposalStatus.Pending));
-        assertEq(p.challengeDeadline, before.challengeDeadline);
-        assertEq(p.expiresAt, before.expiresAt);
+        assertEq(p.challengeDeadline, expectedDeadline);
+        assertEq(p.expiresAt, expectedExpires);
 
-        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.ChallengeWindowActive.selector, p.challengeDeadline));
+        _warp(before.challengeDeadline);
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.ChallengeWindowActive.selector, expectedDeadline));
         engine.finalize(pid);
-        _warp(p.challengeDeadline);
+        _warp(expectedDeadline);
         engine.finalize(pid);
         assertEq(engine.getState(subject).currentState, OFFLINE);
     }
 
-    /// A dismissal after the original deadline makes the proposal finalizable from the dismissal
-    /// time, and moves `expiresAt` with it.
+    /// A dismissal after the original deadline shifts `challengeDeadline` by the full paused
+    /// duration (keeping any remaining Pending seconds) and moves `expiresAt` with it.
     function test_resolve_lateDismissalFinalizableFromDismissal() public {
         uint64 original = _proposal(pid).challengeDeadline;
         _warp(original - 1);
@@ -213,13 +223,19 @@ contract ArkChallengeTest is ArkTestBase {
         engine.challenge(pid, REASON);
         _warp(original + 20);
         uint64 t = _now();
+        // 21 seconds paused (from original - 1 to original + 20) -> 1 second of Pending remains.
+        uint64 expectedDeadline = t + 1;
 
         vm.expectEmit(address(engine));
-        emit IArkStateEngine.ChallengeResolved(pid, subject, resolver, false, t, t + TTL);
+        emit IArkStateEngine.ChallengeResolved(pid, subject, resolver, false, expectedDeadline, expectedDeadline + TTL);
         vm.prank(resolver);
         engine.dismissChallenge(pid);
-        assertEq(_proposal(pid).challengeDeadline, t);
-        assertEq(_proposal(pid).expiresAt, t + TTL);
+        assertEq(_proposal(pid).challengeDeadline, expectedDeadline);
+        assertEq(_proposal(pid).expiresAt, expectedDeadline + TTL);
+
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.ChallengeWindowActive.selector, expectedDeadline));
+        engine.finalize(pid);
+        _warp(expectedDeadline);
         engine.finalize(pid); // evidence observed at proposedAt is still valid (VALIDITY 90)
     }
 
@@ -268,34 +284,87 @@ contract ArkChallengeTest is ArkTestBase {
         vm.stopPrank();
     }
 
-    /// Worst case: stakeholders challenge one after another right before the original deadline and
-    /// the resolver uses its full timeout each time. Finalization is still possible by
-    /// proposedAt + challengePeriod + resolutionTimeout.
+    /// Worst case for a fixed stakeholder set of K eligible challengers (here K = 4: creator + 3
+    /// sources): every stakeholder challenges and the resolver uses its full `resolutionTimeout`
+    /// each time. Finalization is still possible at `proposedAt + challengePeriod + K * resolutionTimeout`.
     function test_resolve_worstCaseDelayBounded() public {
         IArkStateEngine.Proposal memory p = _proposal(pid);
-        uint64 original = p.challengeDeadline;
-        address[3] memory stakeholders = [creator, signerA, signerC];
-        _warp(original - 1);
+        address[4] memory stakeholders = [creator, signerA, signerC, signerB];
+        _warp(p.challengeDeadline - 1);
         for (uint256 i; i < stakeholders.length; ++i) {
             vm.prank(stakeholders[i]);
             engine.challenge(pid, REASON);
+            _skip(RESOLUTION);
             vm.prank(resolver);
-            engine.dismissChallenge(pid); // dismissed in the same second
+            engine.dismissChallenge(pid);
         }
-        // The last stakeholder (signerB) waits for the latest possible moment and the resolver
-        // takes its full timeout.
-        vm.prank(signerB);
-        engine.challenge(pid, REASON);
-        _warp(original - 1 + RESOLUTION);
-        vm.prank(resolver);
-        engine.dismissChallenge(pid);
-        assertLe(_proposal(pid).challengeDeadline, p.proposedAt + CHALLENGE + RESOLUTION);
 
+        uint64 expectedDeadline = p.proposedAt + CHALLENGE + 4 * RESOLUTION;
+        assertEq(_proposal(pid).challengeDeadline, expectedDeadline);
+
+        // 1 second of Pending remains after the final dismissal; no eligible stakeholder is left.
+        vm.prank(creator);
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.AlreadyChallenged.selector, pid));
+        engine.challenge(pid, REASON);
+
+        _warp(expectedDeadline);
         // Sources re-attest so the finalize-time evidence is still valid.
         _submit(keyA, SOURCE_A, OFFLINE);
         _submit(keyB, SOURCE_B, OFFLINE);
         engine.finalize(pid);
         assertEq(engine.getState(subject).currentState, OFFLINE);
+    }
+
+    /// Cumulative paused durations add up accurately across interleaved Pending and Challenged intervals.
+    function test_resolve_pausedClockAccumulatesAcrossDismissals() public {
+        uint64 t0 = _proposal(pid).proposedAt;
+        // 0s Pending elapsed; signerA challenges and pauses for 60s.
+        vm.prank(signerA);
+        engine.challenge(pid, REASON);
+        _skip(60);
+        vm.prank(resolver);
+        engine.dismissChallenge(pid);
+        assertEq(_proposal(pid).challengeDeadline, t0 + CHALLENGE + 60);
+
+        // 20s Pending elapsed; signerB challenges and pauses for 30s.
+        _skip(20);
+        vm.prank(signerB);
+        engine.challenge(pid, REASON);
+        _skip(30);
+        vm.prank(resolver);
+        engine.dismissChallenge(pid);
+        // Total paused = 90s -> effective deadline = t0 + 60 + 90 = t0 + 150 (40s still left).
+        uint64 effective = t0 + CHALLENGE + 90;
+        assertEq(_proposal(pid).challengeDeadline, effective);
+
+        // Honest signerC can still challenge on the last second of the 60s Pending budget.
+        _warp(effective - 1);
+        vm.prank(signerC);
+        engine.challenge(pid, REASON);
+        vm.prank(resolver);
+        engine.upholdChallenge(pid);
+        assertEq(uint8(_status(pid)), uint8(IArkStateEngine.ProposalStatus.Rejected));
+    }
+
+    /// On long-TTL policies, `dismissChallenge` still caps `expiresAt` at `challengeDeadline + 1 hours`.
+    function test_resolve_dismissalCapsFinalizeGraceOnLongTTL() public {
+        IArkRegistry.PolicyConfig memory c = _config(2, 2, 6_000);
+        c.evidenceTTL = 7 days;
+        bytes32 s = _subjectWithPolicy(keccak256("LONG-TTL-DISMISS"), c, keccak256("long-ttl-dismiss"));
+        _submitFor(s, keyA, SOURCE_A, OFFLINE);
+        _submitFor(s, keyB, SOURCE_B, OFFLINE);
+        bytes32 longPid = engine.proposeTransition(s, OFFLINE);
+        uint64 initialDeadline = _proposal(longPid).challengeDeadline;
+        assertEq(_proposal(longPid).expiresAt, initialDeadline + 1 hours);
+
+        vm.prank(creator);
+        engine.challenge(longPid, REASON);
+        _skip(25);
+        vm.prank(resolver);
+        engine.dismissChallenge(longPid);
+
+        assertEq(_proposal(longPid).challengeDeadline, initialDeadline + 25);
+        assertEq(_proposal(longPid).expiresAt, initialDeadline + 25 + 1 hours);
     }
 
     // ------------------------------------------------------- resolver timeout

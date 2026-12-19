@@ -430,6 +430,128 @@ contract ArkStateEngineTest is ArkTestBase {
         engine.expireProposal(missing);
     }
 
+    /// Policies with `evidenceTTL > 1 hours` cap `expiresAt` at `challengeDeadline + 1 hours`,
+    /// while shorter TTLs preserve `challengeDeadline + evidenceTTL`.
+    function test_finalizeGrace_cappedAtOneHour() public {
+        IArkRegistry.PolicyConfig memory c = _config(2, 2, 6_000);
+        c.evidenceTTL = 7 days;
+        bytes32 sLong = _subjectWithPolicy(keccak256("P-GRACE-LONG"), c, keccak256("grace-long"));
+        _submitFor(sLong, keyA, SOURCE_A, OFFLINE);
+        _submitFor(sLong, keyB, SOURCE_B, OFFLINE);
+        bytes32 pLong = engine.proposeTransition(sLong, OFFLINE);
+        assertEq(_proposal(pLong).expiresAt, _proposal(pLong).challengeDeadline + 1 hours);
+
+        // Exact 1-hour boundary and 1-hour + 1 second.
+        c.evidenceTTL = 1 hours;
+        bytes32 sExact = _subjectWithPolicy(keccak256("P-GRACE-1H"), c, keccak256("grace-1h"));
+        _submitFor(sExact, keyA, SOURCE_A, OFFLINE);
+        _submitFor(sExact, keyB, SOURCE_B, OFFLINE);
+        bytes32 pExact = engine.proposeTransition(sExact, OFFLINE);
+        assertEq(_proposal(pExact).expiresAt, _proposal(pExact).challengeDeadline + 1 hours);
+
+        c.evidenceTTL = 1 hours + 1;
+        bytes32 sOver = _subjectWithPolicy(keccak256("P-GRACE-1H1"), c, keccak256("grace-1h1"));
+        _submitFor(sOver, keyA, SOURCE_A, OFFLINE);
+        _submitFor(sOver, keyB, SOURCE_B, OFFLINE);
+        bytes32 pOver = engine.proposeTransition(sOver, OFFLINE);
+        assertEq(_proposal(pOver).expiresAt, _proposal(pOver).challengeDeadline + 1 hours);
+    }
+
+    /// A Pending proposal whose finalize-time re-aggregation fails can be expired permissionlessly
+    /// once `challengeDeadline` arrives (across all four threshold failures), closing it permanently.
+    function test_expire_pendingBlockedAfterChallengeDeadline() public {
+        // 1. InsufficientQuorum (agreeing source flips to HEALTHY).
+        bytes32 pQuorum = _proposeWithTwo(OFFLINE);
+        _skip(1);
+        _submit(keyB, SOURCE_B, HEALTHY);
+        _warp(_proposal(pQuorum).challengeDeadline);
+        vm.expectEmit(address(engine));
+        emit IArkStateEngine.ProposalExpired(
+            pQuorum, subject, IArkStateEngine.ExpiryReason.FinalizationWindowElapsed
+        );
+        vm.prank(stranger);
+        engine.expireProposal(pQuorum);
+        assertEq(uint8(_status(pQuorum)), uint8(IArkStateEngine.ProposalStatus.Expired));
+
+        // Fresh matching evidence cannot revive an expired proposal.
+        _skip(1);
+        _submit(keyA, SOURCE_A, OFFLINE);
+        _submit(keyB, SOURCE_B, OFFLINE);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IArkStateEngine.InvalidProposalStatus.selector, pQuorum, IArkStateEngine.ProposalStatus.Expired
+            )
+        );
+        engine.finalize(pQuorum);
+
+        // 2. InsufficientParticipation (evidence lapsed inside [challengeDeadline, expiresAt]).
+        bytes32 pPart = engine.proposeTransition(subject, OFFLINE);
+        _warp(_now() + VALIDITY + 1);
+        assertLe(_now(), _proposal(pPart).expiresAt);
+        vm.expectEmit(address(engine));
+        emit IArkStateEngine.ProposalExpired(pPart, subject, IArkStateEngine.ExpiryReason.FinalizationWindowElapsed);
+        engine.expireProposal(pPart);
+        assertEq(uint8(_status(pPart)), uint8(IArkStateEngine.ProposalStatus.Expired));
+
+        // 3. InsufficientAgreement (dissent lowers share below minAgreementBps).
+        bytes32 sAgree = _subjectWithPolicy(keccak256("P-EXP-AGREE"), _config(2, 2, 7_000), keccak256("exp-agree"));
+        _submitFor(sAgree, keyA, SOURCE_A, OFFLINE);
+        _submitFor(sAgree, keyB, SOURCE_B, OFFLINE);
+        bytes32 pAgree = engine.proposeTransition(sAgree, OFFLINE);
+        _skip(1);
+        _submitFor(sAgree, keyC, SOURCE_C, HEALTHY);
+        _warp(_proposal(pAgree).challengeDeadline);
+        vm.expectEmit(address(engine));
+        emit IArkStateEngine.ProposalExpired(pAgree, sAgree, IArkStateEngine.ExpiryReason.FinalizationWindowElapsed);
+        engine.expireProposal(pAgree);
+        assertEq(uint8(_status(pAgree)), uint8(IArkStateEngine.ProposalStatus.Expired));
+
+        // 4. InsufficientParticipationShare (source added during challenge window).
+        IArkRegistry.PolicyConfig memory c = _config(2, 2, 6_000);
+        c.minParticipationBps = 7_000;
+        bytes32 sShare = _subjectWithPolicy(keccak256("P-EXP-SHARE"), c, keccak256("exp-share"));
+        vm.prank(creator);
+        registry.configureSource(sShare, SOURCE_C, signerC, false);
+        _submitFor(sShare, keyA, SOURCE_A, OFFLINE);
+        _submitFor(sShare, keyB, SOURCE_B, OFFLINE);
+        bytes32 pShare = engine.proposeTransition(sShare, OFFLINE);
+        vm.prank(creator);
+        registry.configureSource(sShare, SOURCE_C, signerD, true);
+        _warp(_proposal(pShare).challengeDeadline);
+        vm.expectEmit(address(engine));
+        emit IArkStateEngine.ProposalExpired(pShare, sShare, IArkStateEngine.ExpiryReason.FinalizationWindowElapsed);
+        engine.expireProposal(pShare);
+        assertEq(uint8(_status(pShare)), uint8(IArkStateEngine.ProposalStatus.Expired));
+    }
+
+    /// Before `challengeDeadline`, a Pending proposal cannot be expired even if evidence currently
+    /// fails re-aggregation; and after `challengeDeadline`, it cannot be expired while aggregation
+    /// still passes (including when the subject is temporarily paused under N-12).
+    function test_expire_pendingBoundaries() public {
+        bytes32 id = _proposeWithTwo(OFFLINE);
+        uint64 deadline = _proposal(id).challengeDeadline;
+
+        // Evidence still passes at deadline -> not expirable (even if subject is paused).
+        uint256 snap = vm.snapshotState();
+        vm.prank(creator);
+        registry.setSubjectActive(subject, false);
+        _warp(deadline);
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.ProposalNotExpirable.selector, id));
+        engine.expireProposal(id);
+        vm.revertToState(snap);
+
+        // Evidence fails before deadline -> still not expirable until deadline arrives.
+        _skip(1);
+        _submit(keyB, SOURCE_B, HEALTHY);
+        _warp(deadline - 1);
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.ProposalNotExpirable.selector, id));
+        engine.expireProposal(id);
+
+        _warp(deadline);
+        engine.expireProposal(id);
+        assertEq(uint8(_status(id)), uint8(IArkStateEngine.ProposalStatus.Expired));
+    }
+
     /// Fills the default subject up to MAX_SOURCES_PER_SUBJECT (16) sources, all reporting `outcome`.
     function _sixteenSources(bytes32 subjectId, bytes32 outcome) private {
         _submitFor(subjectId, keyA, SOURCE_A, outcome);
