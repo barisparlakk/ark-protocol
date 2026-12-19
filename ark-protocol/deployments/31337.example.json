@@ -65,9 +65,9 @@
     "evmVersion": "cancun"
   },
   "git": {
-    "commit": "98a53c27744feaf6207746f5f5d5dc9835d6248b",
+    "commit": "e04d3acb8fcb93365d912022a91d923ca0787671",
     "dirty": false
   },
-  "simulatedAt": 1797675875,
-  "timestamp": "2026-12-19T10:24:38Z"
+  "simulatedAt": 1797676066,
+  "timestamp": "2026-12-19T10:28:01Z"
 }
