@@ -1,60 +1,61 @@
 {
   "$schema": "./manifest.schema.json",
-  "manifestVersion": 1,
+  "manifestVersion": 2,
   "status": "local-anvil",
   "chainId": 31337,
   "rpcAlias": "anvil",
   "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
   "owners": {
     "hub": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "pendingOwner": "0x0000000000000000000000000000000000000000",
     "registry": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
   },
   "contracts": {
     "ArkEvidence": {
       "address": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
-      "runtimeCodehash": "0xf190c3020739b7f6c67cfc62b675553cda7561fe5678293507907caaf893de89",
-      "artifactDeployedBytecodeKeccak256": "0x426b4aac1679346fcde9479c5a29795d0b356d976b803e84e86dd375be44c2c8",
+      "runtimeCodehash": "0xcebb1d0bd5842e37d772b24e4d205cfb4878a2ef7668f1bbd0ac7500bbaab8d3",
+      "artifactDeployedBytecodeKeccak256": "0xfa32a63dc9ec2649f4b3c82ba44db8fad6f6b2f6d5e5ce0192cb262fed0d9753",
       "hasImmutables": true,
       "deployTx": {
-        "hash": "0xc69473cb070733eba16091da3fff0bd917e0ee0ee3c1e4332af35eb715f6c5b9",
+        "hash": "0x1a4fe60a98bafd7abe7f59ba0c8eeabc227c9cd5d7ebaf24c86ef71897a74f2e",
         "blockNumber": 2
       }
     },
     "ArkHub": {
       "address": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
-      "runtimeCodehash": "0x9e4b2e751b063d2a4a5175da2c17b27903e72158f51b48853be0d7ac7d41fb18",
-      "artifactDeployedBytecodeKeccak256": "0x9e4b2e751b063d2a4a5175da2c17b27903e72158f51b48853be0d7ac7d41fb18",
+      "runtimeCodehash": "0xe2c3ce133b4bba2a79f3c402aa4890cfb40a7d47b1eca1259a55b3478c7c7d46",
+      "artifactDeployedBytecodeKeccak256": "0xe2c3ce133b4bba2a79f3c402aa4890cfb40a7d47b1eca1259a55b3478c7c7d46",
       "hasImmutables": false,
       "deployTx": {
-        "hash": "0x2d81b1e034a6430aefcb541b65886a893a0d4490beea619657b59351ae1984c9",
+        "hash": "0x3655dd9ff65d2860af45893431aaf9f8537c96f94ec3b415023886c64967bcad",
         "blockNumber": 3
       }
     },
     "ArkRegistry": {
       "address": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
-      "runtimeCodehash": "0xcf0f32853bb48fe6818be9f52342fac876cad984191215c36d4507c4f5ff6edf",
-      "artifactDeployedBytecodeKeccak256": "0xcf0f32853bb48fe6818be9f52342fac876cad984191215c36d4507c4f5ff6edf",
+      "runtimeCodehash": "0xcac0d4fc07b895fdcc4ecb7f6646f147b7507c96b9592caa25ff4a1f3833488a",
+      "artifactDeployedBytecodeKeccak256": "0xcac0d4fc07b895fdcc4ecb7f6646f147b7507c96b9592caa25ff4a1f3833488a",
       "hasImmutables": false,
       "deployTx": {
-        "hash": "0x4516a06eab54515126b62c8f58ef9bb21bbba5487e9f00dc7fc2ad8fba41ace2",
+        "hash": "0xfc80c9213f610f26d1499c37397e0e99cd2fe4c0a2ec8f4728e0689f442851ef",
         "blockNumber": 1
       }
     },
     "ArkStateEngine": {
       "address": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
-      "runtimeCodehash": "0x4d43486d591f373b2482b4baefc1dccc4512bc02666cc62a0342da1c0068b55e",
-      "artifactDeployedBytecodeKeccak256": "0x75eb20118ce28e622c3e4e6dfbb870af418c0421dc838c33cba998347d9bb2e6",
+      "runtimeCodehash": "0x266a72b59256146c3f07e0e623ed8e97097e0527501f2b0e2213043c3126ea29",
+      "artifactDeployedBytecodeKeccak256": "0xbcaa1b8246551a9b1ee45caf6b00d237290bc52aff633d51825f4188e1286ed0",
       "hasImmutables": true,
       "deployTx": {
-        "hash": "0xb3bf1cd7e033ea34f85896d86f18b4cace12a636035d0ed6fd88a24a84b67a6c",
+        "hash": "0xa55a09094674c7aa7472d003fe0f51b6a36b85e66e9078ad9dbdebea7c2fdb93",
         "blockNumber": 3
       }
     }
   },
   "wiring": {
     "setModulesTx": {
-      "hash": "0x87d76f57f02b41e9f5d2c30c87a6795b06a4fad45011fb7bfeb8c9ea3baad0d7",
-      "blockNumber": 4
+      "hash": "0xa5248f568d502ef207d70494450a624539d8d3d2060c72cac28197c287f433a6",
+      "blockNumber": 3
     }
   },
   "build": {
@@ -65,9 +66,93 @@
     "evmVersion": "cancun"
   },
   "git": {
-    "commit": "e04d3acb8fcb93365d912022a91d923ca0787671",
+    "commit": "8bcddbc2bba4b2985d5248aff16eef85d2fc4f66",
     "dirty": false
   },
-  "simulatedAt": 1797676066,
-  "timestamp": "2026-12-19T10:28:01Z"
+  "simulatedAt": 1797677903,
+  "timestamp": "2026-12-19T10:58:24Z",
+  "demo": {
+    "subjectId": "0x5290f0176dc6bbb44d3d290dddfa1c4d5f9adad189427d95d68452d9c57cf87a",
+    "subjectSalt": "0x4058e176639701b3c6baf982618021d82794f0063c25a35d9390132c68549128",
+    "subjectSaltPreimage": "ark-demo/api-health/status-api",
+    "creator": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "resolver": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "metadataHash": "0xc78f3156a166f79111ed83714f7c5d4d48a6e8c86bdab659940f09965391f22d",
+    "subjectCreatedAt": 1797677909,
+    "subjectActive": true,
+    "schema": {
+      "initialState": "UNKNOWN",
+      "name": "API_HEALTH_V1",
+      "schemaId": "0xc6476daef1a843acda2b2c424ff0eedd7768a3f356395224c859ee2f17cfba50",
+      "states": [
+        "UNKNOWN",
+        "HEALTHY",
+        "DEGRADED",
+        "OFFLINE"
+      ]
+    },
+    "policy": {
+      "challengePeriod": 120,
+      "evidenceTTL": 300,
+      "minAgreeing": 2,
+      "minAgreementBps": 6000,
+      "minParticipants": 2,
+      "name": "API_HEALTH_V1/policy/v1",
+      "policyId": "0xa3de7b02b12aaeb61ac01731bd08d6de7403929732993546124c088c56e39795",
+      "previousPolicyId": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "resolutionTimeout": 3600,
+      "resolver": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+      "verifier": "0x0000000000000000000000000000000000000000",
+      "familyId": "0xa3de7b02b12aaeb61ac01731bd08d6de7403929732993546124c088c56e39795",
+      "version": 1
+    },
+    "sources": {
+      "monitor-1": {
+        "sourceId": "0x8c8f23c5ae2b562f64174f78f438b72d93eb50efeaf4914e2e0f807c3da4f9a8",
+        "signer": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+        "active": true,
+        "activeSince": 1797677909
+      },
+      "monitor-2": {
+        "sourceId": "0xce3c9f3d81af27f819f70e245053c1eca23e7ee85064ac5b10e29fbfa5dfea73",
+        "signer": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
+        "active": true,
+        "activeSince": 1797677909
+      },
+      "monitor-3": {
+        "sourceId": "0x58d5c5355dfb682323107319d0c8703f7e2e101ec48cacebffbdb90795144079",
+        "signer": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+        "active": true,
+        "activeSince": 1797677909
+      }
+    },
+    "txs": {
+      "registerSchema": {
+        "hash": "0xb56b44f27d49fbc9943da396c801131d45283d26ccee322628c6a24e39841a72",
+        "blockNumber": 4
+      },
+      "registerPolicy": {
+        "hash": "0x7a1b7a4683e5245cd22d1e4a55452e9ad181062f009d864a6fe46713519a54f5",
+        "blockNumber": 5
+      },
+      "createSubject": {
+        "hash": "0x06bc8d097a03287b6da04994c525cac88019dc2d216ec98802a25345a7cd5b88",
+        "blockNumber": 6
+      },
+      "configureSource": [
+        {
+          "hash": "0x94a6f19c6a5f1bcb027fe2ed94fd9466ecf3bafa6d60bc6a3d8da344d22aaa26",
+          "blockNumber": 6
+        },
+        {
+          "hash": "0xa45151bb76a65262f79292bbc05062e00a8bf30f4a876b383e0cc7560682894a",
+          "blockNumber": 6
+        },
+        {
+          "hash": "0x1d772b63b0d2b158272f184811b4584afc0668c5c39760c59758b02a42085d47",
+          "blockNumber": 6
+        }
+      ]
+    }
+  }
 }
