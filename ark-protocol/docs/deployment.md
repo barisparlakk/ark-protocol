@@ -54,7 +54,7 @@ Profiles:
 | `ARK_OWNER` | Deploy | no | Final owner of **both** `ArkRegistry` and `ArkHub`. Deploy calls `transferOwnership(ARK_OWNER)` on both; ARK_OWNER must then call `acceptOwnership()` on each. Defaults to the deployer (no transfer). |
 | `ARK_HUB_OWNER` | — | — | Removed in ABI v1. Deploy reverts `LegacyHubOwnerVariable()` if it is set, so an old `.env` cannot silently give the hub and registry different owners. |
 | `MONITOR_SIGNER_1`, `_2`, `_3` | SetupDemo | yes | Monitor signer **addresses** (never keys). Must be pairwise distinct: a signer can back at most one active source per subject. |
-| `ARK_RESOLVER` | SetupDemo | no | Resolver of the demo policy. Defaults to the broadcaster. |
+| `ARK_RESOLVER` | SetupDemo | no | Resolver of the demo policy (`upholdChallenge` / `dismissChallenge`). Defaults to the broadcaster; set a distinct address in real deployments because the resolver can never challenge (reusing the subject creator removes the creator's ability to challenge). |
 | `ARK_REGISTRY` | SetupDemo | no | Registry address. Defaults to `deployments/<chainId>.json`. |
 | `MONITOR_KEY_1`, `_2`, `_3` | DemoScenario | local only | Monitor signer keys for the smoke run. Set by `demo-local.sh` to Anvil dev keys; DemoScenario refuses any chain but 31337. |
 | `MONAD_TESTNET_RPC_URL` | foundry.toml alias `monad_testnet` | testnet only | RPC endpoint. |
@@ -108,8 +108,8 @@ cast call $HUB "owner()(address)" --rpc-url anvil;  cast call $HUB "pendingOwner
 # Subject(creator, createdAt, sourceCount, active, exists, schemaId, policyId, metadataHash)
 cast call $REG "getSubject(bytes32)((address,uint64,uint8,bool,bool,bytes32,bytes32,bytes32))" $SUBJECT --rpc-url anvil
 # Policy(schemaId, familyId, previousPolicyId, version, minParticipants, minAgreeing, minAgreementBps,
-#        evidenceTTL, challengePeriod, resolutionTimeout, verifier, resolver, exists)
-cast call $REG "getPolicy(bytes32)((bytes32,bytes32,bytes32,uint32,uint16,uint16,uint16,uint32,uint32,uint32,address,address,bool))" $POLICY --rpc-url anvil
+#        minParticipationBps, evidenceTTL, challengePeriod, resolutionTimeout, verifier, resolver, exists)
+cast call $REG "getPolicy(bytes32)((bytes32,bytes32,bytes32,uint32,uint16,uint16,uint16,uint16,uint32,uint32,uint32,address,address,bool))" $POLICY --rpc-url anvil
 # Source(signer, activeSince, active, exists), for monitor-1..3
 for n in 1 2 3; do
   cast call $REG "getSource(bytes32,bytes32)((address,uint64,bool,bool))" $SUBJECT $(cast keccak monitor-$n) --rpc-url anvil
@@ -123,9 +123,9 @@ cast call $ENGINE "getState(bytes32)((bytes32,uint64,uint64,bool,bytes32))" $SUB
 `script/demo-local.sh [rpc-url]` exercises Evidence → Policy → State Transition on the demo subject. It needs a node prepared by `deploy-local.sh`. The monitor reports are **simulated**: there is no real probe, and each evidence hash is a placeholder.
 
 1. It mines one block past the newest source `activeSince`. Evidence observed at or before a source's `activeSince` (or the subject's `lastTransitionAt`) is accepted by `submitEvidence` but not counted by `proposeTransition`.
-2. `DemoScenario.propose()` reads each signer's nonce from `ArkEvidence.nonces`, signs one EIP-712 evidence item per monitor with Anvil dev keys 1–3 (monitor-1 OFFLINE, monitor-2 OFFLINE, monitor-3 HEALTHY; `observedAt` = chain time, `validUntil` = `observedAt + evidenceTTL`), relays all three from account 0, and proposes `OFFLINE` (2 of 3 agree, 6666 bps ≥ 6000).
+2. `DemoScenario.propose()` signs one EIP-712 evidence item per monitor with Anvil dev keys 1–3 (monitor-1 OFFLINE, monitor-2 OFFLINE, monitor-3 HEALTHY; `observedAt` = chain time, `validUntil` = `observedAt + evidenceTTL`, signer-chosen `nonce` = `observedAt`), relays all three from account 0, and proposes `OFFLINE` (2 of 3 agree, 6666 bps ≥ 6000).
 3. It shows that `HEALTHY` on the same evidence reverts `InsufficientQuorum(1, 2)` (a `cast call`, nothing is sent).
-4. A script cannot warp a live node, so the shell reads `challengeDeadline` from `getProposal` and advances Anvil with `cast rpc evm_increaseTime` + `cast rpc evm_mine`. The finalize window is only `evidenceTTL` (300 s) after the deadline, so it advances to the deadline and no further.
+4. A script cannot warp a live node, so the shell reads `challengeDeadline` from `getProposal` and advances Anvil with `cast rpc evm_increaseTime` + `cast rpc evm_mine`. Because `finalize` re-checks the evidence (requiring `validUntil >= block.timestamp`) and the finalize window is `evidenceTTL` (300 s) after the deadline, it advances to the deadline and no further — at `challengeDeadline` (120 s after propose), the 300 s demo reports are still valid.
 5. `DemoScenario.finalizeProposal(proposalId)` finalizes, and the script prints the tx hashes and `getState`: `currentState = keccak256("OFFLINE")`, `version = 1`.
 
 It runs once per deployment. Afterwards the subject is `OFFLINE`, and proposing `OFFLINE` again reverts `InvalidTargetState`. Redeploy on a fresh Anvil to run it again.
@@ -140,11 +140,12 @@ All ids are `keccak256` of the string shown. The same values are public constant
 | Policy | `API_HEALTH_V1/policy/v1`, version 1 (`previousPolicyId = 0`) |
 | minParticipants / minAgreeing | 2 / 2 |
 | minAgreementBps | 6000 |
-| evidenceTTL | 300 s (also the finalization window after the challenge period) |
-| challengePeriod | 120 s |
+| minParticipationBps | 0 (disabled; when non-zero, requires `participants × 10000 ≥ activeSources × bps`) |
+| evidenceTTL | 300 s (must be ≥ `challengePeriod`; also the finalization window after the challenge period) |
+| challengePeriod | 120 s (minimum 60 s) |
 | resolutionTimeout | 3600 s |
 | verifier | none (`address(0)`) |
-| resolver | `ARK_RESOLVER`, default the broadcaster |
+| resolver | `ARK_RESOLVER`, default the broadcaster (use a distinct address in real deployments; the resolver cannot challenge) |
 | Subject salt | `ark-demo/api-health/status-api`; `subjectId = computeSubjectId(creator, salt) = keccak256(abi.encode(chainid, registry, creator, salt))`, recorded as `demo.subjectId` |
 | Sources | `monitor-1`, `monitor-2`, `monitor-3` → `MONITOR_SIGNER_1..3` |
 
@@ -153,6 +154,8 @@ The parameters live in `script/ApiHealthDemo.sol`, shared by SetupDemo and DemoS
 Why 6000 bps: a proposal passes iff `agreeing × 10000 ≥ participants × bps`. With three monitors, 2 of 3 agreeing is 6666 bps, so 6000 passes it with margin (6667 or more would reject 2 of 3). The registry requires bps > 5000, so 1 of 2 never passes. Examples: 2 OFFLINE + 1 HEALTHY → `OFFLINE` passes, `HEALTHY` fails `InsufficientQuorum(1, 2)`; only two monitors reporting, 1 OFFLINE + 1 HEALTHY → neither passes.
 
 - Policies are immutable. A changed policy is registered under a new id (`…/policy/v2`) with `previousPolicyId` set to v1, and the subject creator migrates the subject with `migrateSubjectPolicy`. A policy is never edited in place.
+- `finalize` re-checks the evidence against the policy, so sources must keep valid evidence on-chain through finalization. The registry enforces `challengePeriod >= 60 s` and `evidenceTTL >= challengePeriod`; in the demo, `evidenceTTL` (300 s) exceeds `challengePeriod` (120 s), so reports submitted at propose time remain valid at the challenge deadline.
+- The policy resolver handles disputes via `upholdChallenge` (rejects the proposal) and `dismissChallenge` (returns it to Pending), and can never call `challenge` itself. Set `ARK_RESOLVER` to an address distinct from the subject creator and source signers in real deployments so the creator keeps its ability to challenge.
 - SetupDemo is not re-runnable against the same registry: the second `registerSchema` reverts `SchemaAlreadyExists`.
 - SetupDemo stops early with `NotRegistryOwner(...)` if the broadcaster is not the registry owner, and with `DuplicateMonitorSigner(...)` if two monitor addresses are equal.
 - The demo policy has no verifier. A policy's verifier contract must be deployed before the policy, because `registerPolicy` requires code at a non-zero verifier address.
@@ -174,6 +177,7 @@ script/finalize-manifest.sh monad_testnet
 
 # 3. Optional demo setup, then record it in the manifest.
 export MONITOR_SIGNER_1=0x... MONITOR_SIGNER_2=0x... MONITOR_SIGNER_3=0x...
+# export ARK_RESOLVER=0x...           # recommended: distinct from deployer/creator (resolver cannot challenge)
 forge script script/SetupDemo.s.sol:SetupDemo --rpc-url monad_testnet --broadcast --slow
 script/finalize-manifest.sh --demo monad_testnet
 
@@ -268,7 +272,7 @@ Finalize only promotes a manifest when all of these hold:
 | `demo.creator`, `demo.resolver` | Subject creator (configures sources) and policy resolver. |
 | `demo.metadataHash`, `demo.subjectCreatedAt`, `demo.subjectActive` | Subject fields read back from chain. |
 | `demo.schema` | Schema id, name, initial state and state names. |
-| `demo.policy` | Policy id, name, `familyId`, `version`, `previousPolicyId`, `minParticipants`, `minAgreeing`, `minAgreementBps`, `evidenceTTL`, `challengePeriod`, `resolutionTimeout`, `verifier`, `resolver`. |
+| `demo.policy` | Policy id, name, `familyId`, `version`, `previousPolicyId`, `minParticipants`, `minAgreeing`, `minAgreementBps`, `minParticipationBps`, `evidenceTTL`, `challengePeriod`, `resolutionTimeout`, `verifier`, `resolver`. |
 | `demo.sources.<name>` | `sourceId` (= keccak256 of the name), `signer`, `active`, `activeSince` read back from chain. |
 | `demo.txs` | `registerSchema`, `registerPolicy`, `createSubject` and `configureSource[]` transactions. |
 | `timestamp` | UTC finalize time. |
