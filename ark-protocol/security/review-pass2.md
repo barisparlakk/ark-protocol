@@ -7,8 +7,11 @@ Line references are to `4dba7fb`. Method: manual read, Foundry PoCs (`security/p
 Each finding is labeled **Verified (PoC)**, **Verified (read)** or **Hypothesis**. This is not an audit. See `security/README.md`.
 
 PoC suites (run with `FOUNDRY_TEST=security/poc forge test -vvv`):
-- `security/poc/ArkPass2Regression.t.sol` replays each fixed pass-1 attack on v1 and expects it to fail. A failure there means a fix regressed.
-- `security/poc/ArkPass2Findings.t.sol` holds PoCs for open findings. Each one **passes while the issue is present**.
+- `security/poc/ArkPass2Regression.t.sol` (34 tests as of round 2, `eb7eb72`) replays each fixed pass-1 and pass-2 attack on v1 and expects it to fail. A failure there means a fix regressed.
+- `security/poc/ArkPass2Findings.t.sol` (4 tests as of round 2, `eb7eb72`: N-04, N-05, N-07, N-08, accepted as is) holds PoCs for items left open by design. Each one **passes while the behavior is present**.
+- `security/poc/ArkPass3Findings.t.sol` (6 tests as of pass 3) holds PoCs for new/residual findings from `security/review-pass3.md`.
+
+> **Round-2 status update (`eb7eb72`, commits `5490c63..ee398a8`):** Core hardening round 2 landed B1–B3 and S0–S5, fixing **N-01, N-02, N-03, N-06, N-09, H-02b, H-03, M-01, M-02, and M-03**. Each fix is covered by a regression test in `security/poc/ArkPass2Regression.t.sol` (cited below). Pass-3 review of round 2 and remaining/residual findings (P3-01 to P3-05) live in `security/review-pass3.md`.
 
 ---
 
@@ -47,12 +50,12 @@ Status: **Fixed**, **Partially fixed**, **Open**, or **Obsolete** (the code path
 | C-01 free repeatable challenges, no resolver timeout | **Fixed** (residual risk: N-03, N-04, N-06) | One challenge: `ArkStateEngine.sol:140`. Stakeholder gating: `:146-149`. Dismissal goes to Pending, finalizable at once, no new window: `:172-177`. Resolver deadline: `:166-168`. Timeout expiry: `:228-232` | `test_C01_challengeIsGatedSingleAndTimeBounded`; A: `test_challenge_onlyOncePerProposal`, `test_challenge_authorizedChallengers`, `test_resolverTimeout_boundaries`, `test_resolve_challengeDismissedFinalizesImmediately` |
 | H-01 proposer cherry-picks evidence | **Partially fixed** | Omission is impossible: the engine reads the latest evidence of every active source (`:267-310`). Choosing *when* to propose is still a lever: see **N-01** | `test_H01_minorityCannotOmitDissent`; A: `test_cherryPicking_dissentCannotBeOmitted`. Open part: `test_N01_minorityWinsTheSnapshotAfterATransition` |
 | H-02 stale evidence rolls state back | **Fixed** | Only the latest evidence per source is reachable (`ArkEvidence.sol:136`, `ArkStateEngine.sol:286`). Floor is `observedAt > lastTransitionAt` (`:288`). The floor cannot be moved early: `initializeSubject` leaves `lastTransitionAt = 0` | `test_H02_staleEvidenceCannotRollBackState`; A: `test_staleEvidence_beforeLastTransitionIgnored`, `test_staleEvidence_sameTimestampBoundary` |
-| H-02b expiry not rechecked at finalize | **Partially fixed** | An unchallenged proposal must finalize by `challengeDeadline + evidenceTTL` (`:108`, `:191`). After a dismissed challenge, `expiresAt = resolvedAt + evidenceTTL` (`:176`), so a proposal can finalize long after its evidence expired. Evidence validity is never rechecked at finalize | `test_H02b_unchallengedFinalizeWindowIsBounded`; A: `test_finalize_expiryBoundaries`. Open part: `test_H02b_dismissalFinalizesAfterEvidenceExpiry` (finalizes >100 s after `validUntil`) |
-| H-03 revoked/rotated source evidence counts | **Partially fixed** | At propose time: current signer (`:287`) and `observedAt > activeSince` (`:288`, strict), and `configureSource` always resets `activeSince` (`ArkRegistry.sol:217-220`). At finalize time: no recheck, so revoking a key after the proposal exists does not stop it | `test_H03_revokedOrRotatedEvidenceNotCountedAtPropose`, `test_H03_activeSinceBoundaryIsExclusive`; A: `test_deactivatedSource_evidenceNotCounted`, `test_rotatedSigner_evidenceNotCounted`. Open part: `test_H03_revocationAfterProposalDoesNotStopFinalize` |
+| H-02b expiry not rechecked at finalize | **Fixed in round 2 (`eb7eb72`)** (was Partially fixed on `4dba7fb`) | Round 2 (S0) re-aggregates evidence in `finalize`, so lapsed evidence no longer counts after an unchallenged window or a dismissed challenge | `test_H02b_unchallengedFinalizeWindowIsBounded`, `test_H02b_dismissalCannotFinalizeOnExpiredEvidence`; A: `test_finalize_expiryBoundaries`, `test_finalize_rechecksEvidenceValidity` |
+| H-03 revoked/rotated source evidence counts | **Fixed in round 2 (`eb7eb72`)** (was Partially fixed on `4dba7fb`) | Propose-time checks (`4dba7fb`) plus round-2 finalize re-check (S0): revoking or rotating a source after proposal creation stops finalization | `test_H03_revokedOrRotatedEvidenceNotCountedAtPropose`, `test_H03_activeSinceBoundaryIsExclusive`, `test_H03_revocationAfterProposalStopsFinalize`; A: `test_deactivatedSource_evidenceNotCounted`, `test_rotatedSigner_evidenceNotCounted`, `test_finalize_rechecksSourceAuthorization` |
 | H-04 subjectId squatting | **Fixed** | `subjectId = keccak256(chainid, registry, creator, salt)` (`ArkRegistry.sol:149`, `:226-228`) | `test_H04_subjectIdCannotBeSquatted`; A: `test_createSubject_cannotBeSquatted` |
-| M-01 zero / very short challenge period | **Partially fixed** | `challengePeriod == 0` rejected (`ArkRegistry.sol:136`). One-second windows and `challengePeriod > evidenceTTL` are still accepted | `test_M01_zeroChallengePeriodRejected`; A: `test_registerPolicy_validation`. Open part: `test_M01_oneSecondWindowsAccepted` |
-| M-02 global sequential nonce | **Open** | `nonces[signer]` is still one sequence across all subjects (`ArkEvidence.sol:116-118`). Any item that cannot land stalls every later item of that signer. Pass 1 showed the inactive-subject trigger; two more: an expired `validUntil` (`:162`, a check already present on `3cf767b`; PoC here) and, new with v1, a creator migrating the subject to a policy with a shorter TTL (`:165-167`; Verified (read), no PoC). On v1, per-(subject, source) strictly increasing `observedAt` (`:107-111`) already blocks replay, so the global sequence adds only head-of-line blocking (see section 5, B2) | `test_M02_nonceHeadOfLineAcrossSubjects`, `test_M02_expiredItemStallsLaterNonces` |
-| M-03 front-run reverts atomic bundles | **Open (impact reduced)** | A duplicate relay reverts with `StaleObservation` (`ArkEvidence.sol:110`). `proposeTransition` no longer takes evidence ids, so submit-and-propose bundles are no longer needed | `test_M03_duplicateRelayReverts` |
+| M-01 zero / very short challenge period | **Fixed in round 2 (`eb7eb72`)** (was Partially fixed on `4dba7fb`; residual `resolutionTimeout = 1` tracked in pass 3 as P3-03) | Round 2 (S3) enforces `challengePeriod >= 60` and `evidenceTTL >= challengePeriod` (`ArkRegistry.sol:139-143`) | `test_M01_zeroChallengePeriodRejected`, `test_M01_shortOrInvertedWindowsRejected`; A: `test_registerPolicy_validation` |
+| M-02 global sequential nonce | **Fixed in round 2 (`eb7eb72`)** (was Open on `4dba7fb`) | Round 2 (B2) removed `nonces` and `InvalidNonce`; `nonce` is now a signer-chosen `uint64` (`NonceOutOfRange` above `type(uint64).max`), so an unlandable item no longer stalls later items | `test_M02_unlandableItemDoesNotStallOtherSubjects`, `test_M02_expiredItemDoesNotStallLaterItems`; A: `test_nonce_unorderedAndBounded`, `test_unlandableItemDoesNotStallLaterItems` |
+| M-03 front-run reverts atomic bundles | **Fixed in round 2 (`eb7eb72`)** (was Open on `4dba7fb`; boundary caveat P3-04) | Round 2 (S4) returns the existing `evidenceId` with no state change or event when `_records[evidenceId].exists` (`ArkEvidence.sol:116`) | `test_M03_duplicateRelayIsIdempotent`; A: `test_replay_landedSignatureIsNoOp`, `test_replay_supersededSignatureCannotRollBack` |
 | M-04 finalize ignores `subject.active` | **Fixed** | `ArkStateEngine.sol:195`. Note: reactivation revives pending proposals (Info N-12) | `test_M04_finalizeRequiresActiveSubject`; A: `test_inactiveSubject_blocksProposeAndFinalize` |
 | M-05 hub owner instant repoint, single-step owner | **Partially fixed** | Two-step ownership (`ArkHub.sol:46-56`). No timelock, and no wiring cross-check in `setModules` (`:31-41`). Mitigated by the documented "pin module addresses" rule | A: `test_ownership_twoStep` (ArkHubTest), `test_setModules` |
 | M-06 verifier not told what is proposed | **Fixed** | `verify(proposalId, subjectId, fromState, toState, evidenceIds)` (`IArkVerifier.sol:9-15`). `policyId` and `subjectVersion` are not passed but the verifier can read them during the staticcall: `registry.getSubject().policyId`, and `engine.getState().version` is already initialized and unchanged | `test_M06_verifierSeesTargetState`; A: `test_verifier_receivesEvidenceSet` |
@@ -64,7 +67,7 @@ Status: **Fixed**, **Partially fixed**, **Open**, or **Obsolete** (the code path
 | L-03 verifier return bomb | **Fixed** | Assembly staticcall copies 32 bytes; `returndatasize == 32` is required (`:345-351`). Measured: a 160 KB bomb costs +63,560 gas over a 32-byte `false`, and all of that is the verifier's own memory expansion inside its 150k budget (pass 1: +140,612) | `test_L03_returnBombCostBounded`; A: `test_verifier_returnBomb` |
 | L-04 losing proposals stay Pending | **Fixed** | `expireProposal` with `ExpiryReason.Superseded` (`:213-237`) | `test_L04_supersededProposalClosesOut`; A: `test_concurrentProposals_staleNeverFinalizes` |
 | L-05 module wiring unchecked | **Fixed** (engine) | `ArkStateEngine.sol:43`. The hub still does not cross-check (see M-05) | `test_L05_engineRejectsMiswiredModules`; A: `test_constructor_validatesModules` |
-| L-06 consumer read API lacks context | **Partially fixed** | `StateRecord` has `initialized`, `lastTransitionAt` and `lastTransitionId`. `active` and `policyId` need a registry read. The example consumer (`test/mocks/ArkStateConsumer.sol`) gates on `currentState` only: it does not check freshness, `active` or `policyId`, so it does not yet demonstrate the threat-model checklist | A: `test_consumerSeesStateOnlyAfterFinalization` |
+| L-06 consumer read API lacks context | **Fixed in round 2 (`eb7eb72`)** (example consumer updated) | `StateRecord` has `initialized`, `lastTransitionAt` and `lastTransitionId`; `active` and `policyId` are read from `ArkRegistry`. Round 2 (`df3572d`) updated `test/mocks/ArkStateConsumer.sol` to enforce `active`, pinned `policyId`, and `maxAge` freshness per the threat-model checklist | A: `test_consumerSeesStateOnlyAfterFinalization`, `ArkStateConsumerTest` |
 | L-07 payload availability, no locator | **Open** (accept) | Only `evidenceHash` is committed. Recommendation: keep the ABI and specify off-chain that `evidenceHash` is the content hash and the locator is derived from it | none |
 | L-08 Monad timestamps / finality | **Open** (Hypothesis) | All windows are one-second `block.timestamp` comparisons. See N-14 | none |
 | L-09 source set not enumerable | **Fixed** | `getSource`, `getSubjectSources` and `sourceOfSigner` (`ArkRegistry.sol:260-280`) | `test_L09_sourceSetReadable` |
@@ -77,16 +80,16 @@ Status: **Fixed**, **Partially fixed**, **Open**, or **Obsolete** (the code path
 | I-07 cosmetic versioning | **Fixed** | Policy `familyId`/`version`/successor chain (`ArkRegistry.sol:98-109`) | A: `test_policyLineage` |
 | I-08 no transition graph | **Open** (product decision) | Any schema state can still move to any other. Adding a graph later changes `registerSchema` | none |
 | I-09 outcome not validated | **Fixed** | `ArkEvidence.sol:104` | `test_I09_outcomeMustBeSchemaState`; A: `test_outcomeMustBeSchemaState` |
-| I-10 Monad parallel execution | **Unchanged** (Info) | No parallelism assumptions. Hot slots: `nonces[signer]` (shared across subjects, see M-02), `_states[subject]`, `latestEvidenceId[subject][source]` | (read) |
+| I-10 Monad parallel execution | **Updated in round 2 (`eb7eb72`)** (Info) | No parallelism assumptions. With `nonces` removed (B2), no hot-path slot is shared across subjects: `_states[subject]` and `latestEvidenceId[subject][source]` are per-subject | (read) |
 
-Pass-1 PoC file `security/poc/ArkPass1PoC.t.sol` was removed in this pass because it targets the `3cf767b` ABI and no longer compiles. It is still in git history (`git show 4dba7fb:ark-protocol/security/poc/ArkPass1PoC.t.sol`). Its 18 PoCs map as follows:
+Pass-1 PoC file `security/poc/ArkPass1PoC.t.sol` was removed in pass 2 because it targets the `3cf767b` ABI and no longer compiles. It is still in git history (`git show 4dba7fb:ark-protocol/security/poc/ArkPass1PoC.t.sol`). Its 18 PoCs map as follows (updated for round 2, `eb7eb72`):
 
 | Pass-1 PoC | Fate |
 |---|---|
-| `test_C01_*`, `test_H01_*`, `test_H02_*`, `test_H02b_*`, `test_H03_*`, `test_H04_*`, `test_M01_*`, `test_M04_*`, `test_M09_*`, `test_L01_*`, `test_L02_*`, `test_L03_*`, `test_I01_*`, `test_I02_*`, `test_I03_*` | Ported to `ArkPass2Regression.t.sol` as expect-fail regression tests. H-02b, H-03 and M-01 also have open-part PoCs in `ArkPass2Findings.t.sol` |
-| `test_M02_nonceHeadOfLineBlockingAcrossSubjects` | Still open: ported to `ArkPass2Findings.t.sol` (`test_M02_*`) |
-| `test_M02b_sameNonceResignIsRaceable` | **Obsolete as written.** Re-signing the same nonce with a newer `observedAt` is still raceable, but whichever item lands first is a valid observation and the other one reverts. With latest-per-source aggregation, the loser only costs freshness. Folded into M-02 |
-| `test_M03_evidenceFrontRunBreaksAtomicBundle` | Still open, lower impact: `test_M03_duplicateRelayReverts` |
+| `test_C01_*`, `test_H01_*`, `test_H02_*`, `test_H02b_*`, `test_H03_*`, `test_H04_*`, `test_M01_*`, `test_M04_*`, `test_M09_*`, `test_L01_*`, `test_L02_*`, `test_L03_*`, `test_I01_*`, `test_I02_*`, `test_I03_*` | All ported to `ArkPass2Regression.t.sol` as expect-fail regression tests (H-02b, H-03 and M-01 open parts moved from `ArkPass2Findings.t.sol` to `ArkPass2Regression.t.sol` in round 2) |
+| `test_M02_nonceHeadOfLineBlockingAcrossSubjects` | Fixed in round 2 (B2); moved to `ArkPass2Regression.t.sol` (`test_M02_unlandableItemDoesNotStallOtherSubjects`, `test_M02_expiredItemDoesNotStallLaterItems`) |
+| `test_M02b_sameNonceResignIsRaceable` | **Obsolete as written.** Folded into M-02 (fixed in round 2) |
+| `test_M03_evidenceFrontRunBreaksAtomicBundle` | Fixed in round 2 (S4); moved to `ArkPass2Regression.t.sol` (`test_M03_duplicateRelayIsIdempotent`) |
 
 ---
 
@@ -95,7 +98,7 @@ Pass-1 PoC file `security/poc/ArkPass1PoC.t.sol` was removed in this pass becaus
 Ranked by severity. Each one names its PoC in `ArkPass2Findings.t.sol`.
 
 ### N-01 (High): The agreement denominator is "fresh evidence at propose time", and every transition resets it, so a timed minority can pass a proposal
-**Verified (PoC `test_N01_minorityWinsTheSnapshotAfterATransition`)**
+**Fixed in round 2 (`eb7eb72`)** — regression tests: `test_N01_laterDissentBlocksTheSnapshotAtFinalize`, `test_N01_participationShareRejectsTheSnapshot` in `ArkPass2Regression.t.sol` (originally verified on `4dba7fb` by `test_N01_minorityWinsTheSnapshotAfterATransition`). Residual finalize-timing / dormant-proposal bypass tracked in `security/review-pass3.md` as **P3-01**.
 `ArkStateEngine.sol:74-84` (snapshot), `:288` (floor), `:203` (floor = finalize time)
 
 **Description.**
@@ -125,7 +128,7 @@ Ranked by severity. Each one names its PoC in `ArkPass2Findings.t.sol`.
 **ABI:** (1) changes no signatures (section 5, S0). (2) changes `PolicyConfig`, `Policy`, the `registerPolicy` selector and the `PolicyRegistered` topic (section 5, B1).
 
 ### N-02 (Medium): A stale proposal finalizes after its sources flipped, and erases the newer evidence
-**Verified (PoC `test_N02_staleProposalFinalizesAndErasesNewerEvidence`)**
+**Fixed in round 2 (`eb7eb72`)** — regression test: `test_N02_staleProposalCannotFinalizeAfterFlip` in `ArkPass2Regression.t.sol` (originally verified on `4dba7fb` by `test_N02_staleProposalFinalizesAndErasesNewerEvidence`).
 `ArkStateEngine.sol:185-208` (no evidence recheck), `:203` (`lastTransitionAt = now`)
 
 **Description.** `finalize` is permissionless and allowed anywhere in `[challengeDeadline, expiresAt]`, a window of up to `evidenceTTL` (30 days maximum). It checks only status, time, `subject.active` and supersession.
@@ -145,7 +148,7 @@ No key is needed, only timing.
 **ABI:** none (section 5, S0).
 
 ### N-03 (Medium): The single challenge slot can be pre-empted by an ally of the proposer
-**Verified (PoC `test_N03_alliedChallengePreemptsTheWindow`)**
+**Fixed in round 2 (`eb7eb72`) for early dismissal** — regression test: `test_N03_alliedChallengeCannotPreemptTheWindow` in `ArkPass2Regression.t.sol` (originally verified on `4dba7fb` by `test_N03_alliedChallengePreemptsTheWindow`). Residual lockout when dismissal lands at or after `originalDeadline` tracked in `security/review-pass3.md` as **P3-02**.
 `ArkStateEngine.sol:140` (one challenge), `:173-176` (dismissal sets `challengeDeadline = now`)
 
 **Description.**
@@ -192,7 +195,7 @@ This compounds N-01. The proposal that exploits a gap in fresh honest evidence i
 **Remediation:** document that consumers must rely on the creator and resolver for dispute coverage, or arrange a channel to them. If permissionless watchtowers are part of the product, add a policy-level challenger mode now (`Policy` struct change). Otherwise accept it.
 
 ### N-06 (Low): The resolver alone can veto any proposal
-**Verified (PoC `test_N06_resolverAloneCanVeto`)**
+**Fixed in round 2 (`eb7eb72`)** — regression test: `test_N06_resolverCannotChallenge` in `ArkPass2Regression.t.sol` (originally verified on `4dba7fb` by `test_N06_resolverAloneCanVeto`).
 `ArkStateEngine.sol:147`, `:165`, `:170-171`
 
 The resolver is an allowed challenger, so it can challenge and then uphold its own challenge. Pass 1 said "resolver plus any challenger can censor"; now the resolver needs no one. The rejected snapshot is also burned.
@@ -214,7 +217,7 @@ The proposer chooses neither the evidence set nor the id. A front-runner can onl
 **Remediation:** document that a `sourceId` names a slot, not an operator, and that `(sourceId, signer, activeSince)` identifies an operator epoch. No ABI change. A true slot release would need a removal function, which is additive.
 
 ### N-09 (Low): `resolveChallenge(bool challengeUpheld)` reverses the pass-1 boolean
-**Verified (read)**
+**Fixed in round 2 (`eb7eb72`)** — regression test: `test_N09_resolutionIsExplicit` in `ArkPass2Regression.t.sol` (originally verified by read on `4dba7fb`).
 `ArkStateEngine.sol:161`, `IArkStateEngine.sol:92-101`
 
 In v0, `resolveDispute(id, upheld = true)` meant "the proposal stands". In v1, `resolveChallenge(id, challengeUpheld = true)` means "reject the proposal". The selector changed, so a stale binary or ABI fails loudly with no fallback; there is no silent inversion on-chain. The hazard is at source level: resolver runbooks, multisig transaction builders, SDK wrappers and humans reading "upheld". A wrong boolean is irreversible: Rejected is terminal and burns the snapshot.
