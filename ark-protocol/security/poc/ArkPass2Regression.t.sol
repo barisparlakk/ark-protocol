@@ -259,6 +259,54 @@ contract ArkPass2RegressionTest is ArkPass2Base {
         registry.configureSource(subject, SOURCE_D, signerA, true);
     }
 
+    /// M-02 (pass 1/2: one global sequential nonce per signer; an unlandable item on one subject
+    /// stalled the signer's later items on every subject). v1: the nonce is signer-chosen and
+    /// unordered, so the later item lands on its own.
+    function test_M02_unlandableItemDoesNotStallOtherSubjects() public {
+        vm.startPrank(stranger);
+        bytes32 other = registry.createSubject(keccak256("other"), POLICY, bytes32(0));
+        registry.configureSource(other, SOURCE_A, signerA, true);
+        vm.stopPrank();
+        _skip(1);
+
+        (bytes32 h1, uint64 o1, uint64 u1, bytes memory s1) = _presign(keyA, other, SOURCE_A, OFFLINE, 60, 0);
+        (bytes32 h2, uint64 o2, uint64 u2, bytes memory s2) = _presign(keyA, subject, SOURCE_A, OFFLINE, 60, 1);
+
+        vm.prank(stranger);
+        registry.setSubjectActive(other, false);
+
+        vm.expectRevert(abi.encodeWithSelector(IArkEvidence.SubjectNotActive.selector, other));
+        evidence.submitEvidence(other, SOURCE_A, h1, OFFLINE, o1, u1, 0, s1);
+        bytes32 id = evidence.submitEvidence(subject, SOURCE_A, h2, OFFLINE, o2, u2, 1, s2);
+        assertEq(evidence.latestEvidenceId(subject, SOURCE_A), id);
+    }
+
+    /// M-02, time variant: a relayer that delays one short-lived item past its validUntil no longer
+    /// stalls everything signed after it.
+    function test_M02_expiredItemDoesNotStallLaterItems() public {
+        (bytes32 h1, uint64 o1, uint64 u1, bytes memory s1) = _presign(keyA, subject, SOURCE_A, OFFLINE, 5, 0);
+        _skip(1);
+        (bytes32 h2, uint64 o2, uint64 u2, bytes memory s2) = _presign(keyA, subject, SOURCE_A, OFFLINE, 60, 1);
+
+        _skip(10);
+        vm.expectRevert(abi.encodeWithSelector(IArkEvidence.InvalidObservationWindow.selector, o1, u1));
+        evidence.submitEvidence(subject, SOURCE_A, h1, OFFLINE, o1, u1, 0, s1);
+        bytes32 id = evidence.submitEvidence(subject, SOURCE_A, h2, OFFLINE, o2, u2, 1, s2);
+        assertEq(evidence.latestEvidenceId(subject, SOURCE_A), id);
+    }
+
+    /// M-03 (relaying an item someone already relayed reverted, breaking submit-and-propose
+    /// bundles). v1: the second relay returns the existing id with no state change.
+    function test_M03_duplicateRelayIsIdempotent() public {
+        (bytes32 h, uint64 o, uint64 u, bytes memory sig) = _presign(keyA, subject, SOURCE_A, OFFLINE, 60, 0);
+        vm.prank(stranger); // front-runner copies the item from the mempool
+        bytes32 first = evidence.submitEvidence(subject, SOURCE_A, h, OFFLINE, o, u, 0, sig);
+        vm.recordLogs();
+        bytes32 second = evidence.submitEvidence(subject, SOURCE_A, h, OFFLINE, o, u, 0, sig);
+        assertEq(second, first);
+        assertEq(vm.getRecordedLogs().length, 0);
+    }
+
     // ------------------------------------------------------------------ L-*
 
     /// L-01 (pass 1: an EOA verifier bricked the policy). Rejected at registration now.

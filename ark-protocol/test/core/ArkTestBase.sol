@@ -48,6 +48,9 @@ abstract contract ArkTestBase is Test {
     uint256 internal constant T0 = 1_000;
 
     bytes32 internal subject;
+    /// @dev Signer-chosen nonce for `_submitFor`. The evidence module does not order nonces; the
+    ///      fixture just makes every payload distinct.
+    uint256 internal nextNonce;
 
     function setUp() public virtual {
         vm.warp(T0);
@@ -144,7 +147,7 @@ abstract contract ArkTestBase is Test {
     {
         uint64 observedAt = _now();
         uint64 validUntil = observedAt + VALIDITY;
-        uint256 nonce = evidence.nonces(vm.addr(key));
+        uint256 nonce = nextNonce++;
         bytes32 evidenceHash = keccak256(abi.encode("report", sourceId, observedAt, nonce));
         bytes memory sig = _signEvidence(key, subjectId, sourceId, evidenceHash, outcome, observedAt, validUntil, nonce);
         id = evidence.submitEvidence(subjectId, sourceId, evidenceHash, outcome, observedAt, validUntil, nonce, sig);

@@ -75,8 +75,8 @@ contract DemoScenario is Script {
         bytes32[3] memory payloadHashes;
         uint256[3] memory nonces;
         for (uint256 i; i < 3; ++i) {
-            address signer = vm.addr(monitorKeys[i]);
-            nonces[i] = c.evidence.nonces(signer);
+            // Signer-chosen, no on-chain ordering: the observation time keeps every report distinct.
+            nonces[i] = observedAt;
             // Placeholder for the hash of the off-chain probe report. SIMULATED.
             payloadHashes[i] =
                 keccak256(abi.encode("ark-demo SIMULATED probe report", sourceIds[i], outcomes[i], observedAt));
