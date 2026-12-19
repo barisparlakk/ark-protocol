@@ -23,6 +23,7 @@ interface IArkRegistry {
         uint16 minParticipants;
         uint16 minAgreeing;
         uint16 minAgreementBps;
+        uint16 minParticipationBps;
         uint32 evidenceTTL;
         uint32 challengePeriod;
         uint32 resolutionTimeout;
@@ -32,11 +33,19 @@ interface IArkRegistry {
 
     /// @notice A registered policy. Never mutated after registration.
     /// @param familyId Policy id of the first version in this lineage.
-    /// @param minParticipants Minimum number of distinct sources with fresh evidence counted.
+    /// @param minParticipants Minimum number of distinct sources with fresh evidence counted. This
+    ///        absolute count is the collusion threshold when `minParticipationBps` is 0: that many
+    ///        keys reporting first after a transition can carry a proposal on their own.
     /// @param minAgreeing Minimum number of distinct sources whose evidence matches the target state.
     /// @param minAgreementBps Agreeing / participants threshold in basis points, in (5000, 10000].
-    /// @param evidenceTTL Maximum `validUntil - observedAt` span for evidence, in seconds.
-    /// @param challengePeriod Seconds a proposal stays challengeable before it can finalize.
+    /// @param minParticipationBps Participants / active sources threshold in basis points, in
+    ///        [0, 10000]; 0 disables it. Lets a policy require "a share of this subject's sources
+    ///        reported", independent of how many sources the subject has. Silent sources then
+    ///        count against a transition (liveness cost chosen by the policy author).
+    /// @param evidenceTTL Maximum `validUntil - observedAt` span for evidence, in seconds. At least
+    ///        `challengePeriod`, so evidence can still be fresh when the proposal finalizes.
+    /// @param challengePeriod Seconds a proposal stays challengeable before it can finalize; at
+    ///        least 60.
     /// @param resolutionTimeout Seconds the resolver has to resolve a challenge.
     /// @param verifier Optional external verifier (address(0) for none).
     /// @param resolver Address allowed to resolve challenges.
@@ -48,6 +57,7 @@ interface IArkRegistry {
         uint16 minParticipants;
         uint16 minAgreeing;
         uint16 minAgreementBps;
+        uint16 minParticipationBps;
         uint32 evidenceTTL;
         uint32 challengePeriod;
         uint32 resolutionTimeout;
@@ -145,7 +155,7 @@ interface IArkRegistry {
     function transferOwnership(address newOwner) external;
     function acceptOwnership() external;
 
-    function registerSchema(bytes32 schemaId, bytes32[] calldata stateIds, bytes32 initialState) external;
+    function registerSchema(bytes32 schemaId, bytes32[] calldata stateIds, bytes32 initialState_) external;
     function registerPolicy(bytes32 policyId, PolicyConfig calldata config) external;
 
     function createSubject(bytes32 salt, bytes32 policyId, bytes32 metadataHash) external returns (bytes32 subjectId);

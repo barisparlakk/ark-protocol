@@ -39,6 +39,7 @@ contract SetupDemo is Script {
             minParticipants: D.MIN_PARTICIPANTS,
             minAgreeing: D.MIN_AGREEING,
             minAgreementBps: D.MIN_AGREEMENT_BPS,
+            minParticipationBps: 0, // disabled: the demo has exactly three always-on monitors
             evidenceTTL: D.EVIDENCE_TTL,
             challengePeriod: D.CHALLENGE_PERIOD,
             resolutionTimeout: D.RESOLUTION_TIMEOUT,
@@ -108,6 +109,7 @@ contract SetupDemo is Script {
         vm.serializeUint(policy, "minParticipants", D.MIN_PARTICIPANTS);
         vm.serializeUint(policy, "minAgreeing", D.MIN_AGREEING);
         vm.serializeUint(policy, "minAgreementBps", D.MIN_AGREEMENT_BPS);
+        vm.serializeUint(policy, "minParticipationBps", 0);
         vm.serializeUint(policy, "evidenceTTL", D.EVIDENCE_TTL);
         vm.serializeUint(policy, "challengePeriod", D.CHALLENGE_PERIOD);
         vm.serializeUint(policy, "resolutionTimeout", D.RESOLUTION_TIMEOUT);

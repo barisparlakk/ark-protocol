@@ -95,19 +95,20 @@ if [[ "$MODE" == "demo" ]]; then
   SUBJECT_ACTIVE="$(word_bool "$subj" 3)"
 
   # Policy(bytes32 schemaId, bytes32 familyId, bytes32 previousPolicyId, uint32 version,
-  #        uint16 minParticipants, uint16 minAgreeing, uint16 minAgreementBps, uint32 evidenceTTL,
-  #        uint32 challengePeriod, uint32 resolutionTimeout, address verifier, address resolver, bool exists)
+  #        uint16 minParticipants, uint16 minAgreeing, uint16 minAgreementBps, uint16 minParticipationBps,
+  #        uint32 evidenceTTL, uint32 challengePeriod, uint32 resolutionTimeout, address verifier,
+  #        address resolver, bool exists)
   pol="$(call "$REG" "getPolicy(bytes32)" "$POLICY_ID")"
-  [[ "$(word_bool "$pol" 12)" == "true" ]] || die "policy $POLICY_ID does not exist on chain"
+  [[ "$(word_bool "$pol" 13)" == "true" ]] || die "policy $POLICY_ID does not exist on chain"
   [[ "$(word "$pol" 0)" == "$(jq -r .schema.schemaId "$DEMO_PENDING")" ]] || die "policy schemaId mismatch"
   [[ "$(word "$pol" 2)" == "$(jq -r .policy.previousPolicyId "$DEMO_PENDING")" ]] || die "policy previousPolicyId mismatch"
   i=4
-  for f in minParticipants minAgreeing minAgreementBps evidenceTTL challengePeriod resolutionTimeout; do
+  for f in minParticipants minAgreeing minAgreementBps minParticipationBps evidenceTTL challengePeriod resolutionTimeout; do
     [[ "$(word_uint "$pol" $i)" == "$(jq -r --arg f "$f" '.policy[$f]' "$DEMO_PENDING")" ]] || die "policy $f mismatch"
     i=$((i + 1))
   done
-  [[ "$(word_addr "$pol" 10)" == "$(jq -r .policy.verifier "$DEMO_PENDING" | lc)" ]] || die "policy verifier mismatch"
-  [[ "$(word_addr "$pol" 11)" == "$(jq -r .policy.resolver "$DEMO_PENDING" | lc)" ]] || die "policy resolver mismatch"
+  [[ "$(word_addr "$pol" 11)" == "$(jq -r .policy.verifier "$DEMO_PENDING" | lc)" ]] || die "policy verifier mismatch"
+  [[ "$(word_addr "$pol" 12)" == "$(jq -r .policy.resolver "$DEMO_PENDING" | lc)" ]] || die "policy resolver mismatch"
   POLICY_FAMILY="$(word "$pol" 1)"
   POLICY_VERSION="$(word_uint "$pol" 3)"
 

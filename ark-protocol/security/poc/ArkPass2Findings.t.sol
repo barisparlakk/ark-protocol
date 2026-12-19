@@ -267,19 +267,4 @@ contract ArkPass2FindingsTest is ArkPass2Base {
         engine.finalize(pid);
         assertEq(engine.getState(subject).currentState, OFFLINE);
     }
-
-    /// M-01 (partially fixed): 1-second windows are accepted, and a challenge period longer than the
-    /// evidence TTL is accepted.
-    function test_M01_oneSecondWindowsAccepted() public {
-        IArkRegistry.PolicyConfig memory c = _config(2, 2, 6_000);
-        c.challengePeriod = 1;
-        c.resolutionTimeout = 1;
-        c.evidenceTTL = 1;
-        registry.registerPolicy(keccak256("ONE-SECOND"), c);
-
-        c = _config(2, 2, 6_000);
-        c.evidenceTTL = 60;
-        c.challengePeriod = 30 days;
-        registry.registerPolicy(keccak256("WINDOW-GT-TTL"), c);
-    }
 }

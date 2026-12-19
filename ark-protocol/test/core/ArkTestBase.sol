@@ -96,6 +96,7 @@ abstract contract ArkTestBase is Test {
             minParticipants: minParticipants,
             minAgreeing: minAgreeing,
             minAgreementBps: bps,
+            minParticipationBps: 0,
             evidenceTTL: TTL,
             challengePeriod: CHALLENGE,
             resolutionTimeout: RESOLUTION,

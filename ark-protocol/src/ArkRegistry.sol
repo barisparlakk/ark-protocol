@@ -16,6 +16,8 @@ contract ArkRegistry is IArkRegistry {
     uint256 public constant MAX_STATES_PER_SCHEMA = 32;
     uint256 public constant MAX_SOURCES_PER_SUBJECT = 16;
     uint256 public constant MAX_DURATION = 30 days;
+    /// @dev Lower bound for `challengePeriod`: stakeholders need time to see a proposal and react.
+    uint256 private constant _MIN_CHALLENGE_PERIOD = 60;
 
     address public owner;
     address public pendingOwner;
@@ -116,6 +118,7 @@ contract ArkRegistry is IArkRegistry {
             minParticipants: config.minParticipants,
             minAgreeing: config.minAgreeing,
             minAgreementBps: config.minAgreementBps,
+            minParticipationBps: config.minParticipationBps,
             evidenceTTL: config.evidenceTTL,
             challengePeriod: config.challengePeriod,
             resolutionTimeout: config.resolutionTimeout,
@@ -132,8 +135,12 @@ contract ArkRegistry is IArkRegistry {
         if (config.minAgreeing == 0 || config.minAgreeing > config.minParticipants) revert InvalidPolicy();
         // Strict majority: at most one target state can satisfy the agreement rule at a time.
         if (config.minAgreementBps <= 5_000 || config.minAgreementBps > 10_000) revert InvalidPolicy();
-        if (config.evidenceTTL == 0 || config.evidenceTTL > MAX_DURATION) revert InvalidPolicy();
-        if (config.challengePeriod == 0 || config.challengePeriod > MAX_DURATION) revert InvalidPolicy();
+        if (config.minParticipationBps > 10_000) revert InvalidPolicy();
+        if (config.challengePeriod < _MIN_CHALLENGE_PERIOD || config.challengePeriod > MAX_DURATION) {
+            revert InvalidPolicy();
+        }
+        // Finalize re-checks the evidence, so it must be able to outlive the challenge window.
+        if (config.evidenceTTL < config.challengePeriod || config.evidenceTTL > MAX_DURATION) revert InvalidPolicy();
         if (config.resolutionTimeout == 0 || config.resolutionTimeout > MAX_DURATION) revert InvalidPolicy();
         if (config.resolver == address(0)) revert ZeroAddress();
         if (config.verifier != address(0) && config.verifier.code.length == 0) revert InvalidPolicy();

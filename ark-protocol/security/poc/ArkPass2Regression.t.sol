@@ -188,12 +188,28 @@ contract ArkPass2RegressionTest is ArkPass2Base {
     // ------------------------------------------------------------------ M-*
 
     /// M-01 (pass 1: `challengePeriod = 0` finalized in the proposal's block). Zero is rejected now.
-    /// (1-second windows are still accepted; see the findings file.)
     function test_M01_zeroChallengePeriodRejected() public {
         IArkRegistry.PolicyConfig memory c = _config(2, 2, 6_000);
         c.challengePeriod = 0;
         vm.expectRevert(IArkRegistry.InvalidPolicy.selector);
         registry.registerPolicy(keccak256("ZERO-WINDOW"), c);
+    }
+
+    /// M-01 (pass 2: one-second windows and a challenge period longer than the evidence TTL were
+    /// accepted). v1: challengePeriod >= 60 s and evidenceTTL >= challengePeriod.
+    function test_M01_shortOrInvertedWindowsRejected() public {
+        IArkRegistry.PolicyConfig memory c = _config(2, 2, 6_000);
+        c.challengePeriod = 1;
+        c.resolutionTimeout = 1;
+        c.evidenceTTL = 1;
+        vm.expectRevert(IArkRegistry.InvalidPolicy.selector);
+        registry.registerPolicy(keccak256("ONE-SECOND"), c);
+
+        c = _config(2, 2, 6_000);
+        c.evidenceTTL = 60;
+        c.challengePeriod = 30 days;
+        vm.expectRevert(IArkRegistry.InvalidPolicy.selector);
+        registry.registerPolicy(keccak256("WINDOW-GT-TTL"), c);
     }
 
     /// M-04 (pass 1: finalize ignored `subject.active`).
