@@ -56,7 +56,7 @@ pnpm -r test
 pnpm --filter examples start
 
 # website
-cd apps/web && npm install && npm run dev
+cd apps/web && pnpm install && pnpm dev
 ```
 
 ## Status and limits
