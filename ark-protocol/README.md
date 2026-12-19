@@ -1,69 +1,69 @@
 # ARK Protocol
 
-**Kanıt, zincirde duruma dönüşür.**
+**Evidence becomes state.**
 
-ARK, Monad üzerinde kanıta dayalı bir durum protokolüdür. Bağımsız kaynaklar gördüklerini EIP-712 ile imzalar, bir politika bu raporları yeter sayıyla tartar, önerilen durum değişikliği bir itiraz penceresi açar ve pencere kapanınca yeni durum, herhangi bir sözleşmenin tek çağrıyla okuyabileceği bir sürüm numarasıyla zincirde kesinleşir. Token yok, tek bir oracle yok.
+ARK is an evidence-based state protocol on Monad. Independent sources sign what they observe (EIP-712), a policy weighs their reports by quorum, a proposed state change opens a challenge window, and when the window closes the new state is final on-chain with a version number any contract can read in one call. No token, no single oracle.
 
-API sağlık izleme ("`production-api` ayakta mı, çöktü mü?") ilk demo kullanım alanıdır, protokolün sınırı değildir.
+API health monitoring ("is `production-api` up or down?") is the first demo use case, not the protocol's limit.
 
-- Canlı site: https://ark-protocol.vercel.app
-- Ağ: Monad Testnet (zincir kimliği 10143)
+- Live site: https://ark-protocol.vercel.app
+- Network: Monad Testnet (chain id 10143)
 
-## Monad Testnet'teki sözleşmeler
+## Deployed on Monad Testnet
 
-| Sözleşme | Adres |
+| Contract | Address |
 |---|---|
 | ArkHub | [`0xa852f00304C995Fe2C9a18Ce872FeAD8b9D1E9eB`](https://testnet.monadvision.com/address/0xa852f00304C995Fe2C9a18Ce872FeAD8b9D1E9eB) |
 | ArkRegistry | [`0x44a270143B64936A5cd14624E0F3aE03cFc2d341`](https://testnet.monadvision.com/address/0x44a270143B64936A5cd14624E0F3aE03cFc2d341) |
 | ArkEvidence | [`0xD2e8cc58ea45AF00966f814E8c8357695B246c7d`](https://testnet.monadvision.com/address/0xD2e8cc58ea45AF00966f814E8c8357695B246c7d) |
 | ArkStateEngine | [`0x003fE8c8Ae2db8b51ABa00C392B6D120a9616bdC`](https://testnet.monadvision.com/address/0x003fE8c8Ae2db8b51ABa00C392B6D120a9616bdC) |
 
-Demo şeması, politikası ve `production-api` öznesi (üç izleyici imzacısı ve ayrı bir hakem) bu sözleşmelere kayıtlıdır. Zincirdeki bytecode, dondurulmuş ABI v1 derlemesidir; bu repodaki 3. tur güvenlik düzeltmeleri (ABI aynı) henüz yeniden kurulmadı.
+The demo schema, policy and the `production-api` subject (three monitor signers, a separate resolver) are registered on these contracts. The deployed bytecode is the frozen ABI v1 build; the pass-3 security fixes on this branch (same ABI) are not redeployed yet.
 
-## Nasıl çalışır
+## How it works
 
-1. **Kanıt.** Her kaynak `Evidence(subjectId, sourceId, evidenceHash, outcome, observedAt, validUntil, nonce)` yapısını EIP-712 ile imzalar (domain `ARK Protocol`, sürüm `1`, doğrulayan sözleşme `ArkEvidence`). İmzayı herkes zincire iletebilir; sözleşme imzacının o özne için yetkili bir kaynak olduğunu kontrol eder.
-2. **Politika.** `ArkStateEngine.proposeTransition`, her aktif kaynağın son geçerli kanıtını (ters düşenler dahil) politikaya göre toplar: en az katılımcı, en az uyuşan kaynak, uzlaşma oranı ve katılım payı. Yeter sayıya ulaşmayan öneri geri çevrilir.
-3. **İtiraz.** Öneri bir itiraz penceresi açar. Özne sahibi ya da aktif bir kaynak itiraz edebilir; politikada belirlenen hakem (kendisi asla itiraz edemez) sınırlı bir süre içinde itirazı kabul eder ya da reddeder, böylece özne süresiz donmaz.
-4. **Kesinleşme.** Pencere kapanınca `finalize` kanıtları yeniden kontrol eder ve yeni durumu artan sürüm numarasıyla yazar. Diğer sözleşmeler durumu `ArkStateEngine.getState` ile okur.
+1. **Evidence.** Each source signs `Evidence(subjectId, sourceId, evidenceHash, outcome, observedAt, validUntil, nonce)` with EIP-712 (domain `ARK Protocol`, version `1`, verifying contract `ArkEvidence`). Anyone can relay the signature; the contract checks the signer is an authorized source for the subject.
+2. **Policy.** `ArkStateEngine.proposeTransition` aggregates the latest live evidence of every active source (dissenting reports included) against the policy: minimum participants, minimum agreeing sources, agreement ratio and participation share. A proposal without quorum reverts.
+3. **Challenge.** A proposal opens a challenge window. The subject creator or an active source can challenge; a resolver set in the policy (who can never challenge) upholds or dismisses within a bounded time, so a subject cannot be frozen forever.
+4. **Finalize.** After the window, `finalize` re-checks the evidence and writes the new state with an incremented version. Consumers read it via `ArkStateEngine.getState`.
 
-## Repo yapısı
+## Repository layout
 
-| Yol | İçerik |
+| Path | What |
 |---|---|
-| `src/` | Solidity sözleşmeleri (`ArkHub`, `ArkRegistry`, `ArkEvidence`, `ArkStateEngine`) |
-| `test/` | Foundry birim, fuzz, invariant ve gas testleri (157 test geçiyor) |
-| `security/` | Üç iç güvenlik inceleme turu, PoC ve regresyon testleri |
-| `abi/` | Dondurulmuş ABI v1 JSON dosyaları |
-| `sdk/` | `@ark-protocol/sdk` (TypeScript, viem): okuma, yazma, EIP-712 imzalama, hata çözümleme, yalnızca loglardan zaman çizelgesi |
-| `examples/` | Yerel Anvil üzerinde uçtan uca API sağlık örneği |
-| `script/` | Foundry kurulum ve demo script'leri |
-| `apps/web/` | Tanıtım sitesi (Vite, React, three.js), Türkçe arayüz |
-| `docs/` | Arayüzler, depolama düzeni, tehdit modeli, kurulum |
+| `src/` | Solidity contracts (`ArkHub`, `ArkRegistry`, `ArkEvidence`, `ArkStateEngine`) |
+| `test/` | Foundry unit, fuzz, invariant and gas tests (157 passing) |
+| `security/` | Three internal review passes and PoC / regression suites |
+| `abi/` | Frozen ABI v1 JSON exports |
+| `sdk/` | `@ark-protocol/sdk` (TypeScript, viem): reads, writes, EIP-712 signing, error decoding, log-only timeline |
+| `examples/` | End-to-end API health example on a local Anvil node |
+| `script/` | Foundry deploy and demo scripts |
+| `apps/web/` | Landing site (Vite, React, three.js), English and Turkish |
+| `docs/` | Interfaces, storage layout, threat model, deployment |
 
-## Çalıştırma
+## Run it
 
-Gerekenler: Foundry, Node.js 20+, pnpm.
+Requirements: Foundry, Node.js 20+, pnpm.
 
 ```bash
-# sözleşmeler
+# contracts
 forge build
 forge test --summary
 
-# SDK + yerel uçtan uca demo (kendi Anvil'ini açar ve kapatır)
+# SDK + local end-to-end demo (starts and stops its own Anvil)
 pnpm install
 pnpm -r build
 pnpm -r test
 pnpm --filter examples start
 
-# web sitesi
+# website
 cd apps/web && pnpm install && pnpm dev
 ```
 
-## Durum ve sınırlar
+## Status and limits
 
-- Yalnızca testnet, denetlenmedi. `security/` altındaki incelemeler iç incelemelerdir.
-- Demodaki izleyici raporları simülasyondur; imza doğrulama, öneri ve kesinleşme gerçek sözleşme çağrılarıdır.
-- Ham kanıt verisi zincir dışında tutulur; zincire yalnızca özeti (hash) yazılır.
-- v1'de şema ve politika kaydı sahibin kontrolündedir.
-- Özel anahtarları ya da `.env` dosyalarını asla commit etmeyin.
+- Testnet only, not audited. The security reviews in `security/` are internal.
+- Monitor reports in the demo are simulated; signature verification, proposal and finalization are real contract calls.
+- Raw evidence payloads live off-chain; only their hash is committed.
+- Schema and policy registration are owner-controlled in v1.
+- Never commit private keys or `.env` files.
