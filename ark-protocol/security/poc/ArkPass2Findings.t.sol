@@ -66,7 +66,7 @@ contract ArkPass2FindingsTest is ArkPass2Base {
     /// earlier deadline, so it wins the race; and because `lastTransitionAt` is the finalize time,
     /// it also erases the newer evidence that contradicted it.
     function test_N02_staleProposalFinalizesAndErasesNewerEvidence() public {
-        bytes32 p1 = _proposeWithTwo(OFFLINE); // t=1010, deadline 1040
+        bytes32 p1 = _proposeWithTwo(OFFLINE); // t=1010, deadline 1070
         _warp(_proposal(p1).challengeDeadline + 1); // nobody finalized; the API recovered
 
         _submit(keyA, SOURCE_A, HEALTHY);
@@ -111,7 +111,7 @@ contract ArkPass2FindingsTest is ArkPass2Base {
         engine.challenge(pid, REASON);
 
         engine.finalize(pid);
-        assertLt(_now(), originalDeadline - 20); // finalized ~29 s before the original deadline
+        assertLt(_now(), originalDeadline - 20); // finalized ~59 s before the original deadline
         assertEq(engine.getState(subject).currentState, OFFLINE);
     }
 

@@ -11,7 +11,7 @@ import {IArkStateEngine} from "../../src/interfaces/IArkStateEngine.sol";
 
 /// @notice Shared fixture: API-health schema, one subject with three monitors (A, B, C).
 /// Default policy: minParticipants 2, minAgreeing 2, minAgreementBps 6000, TTL 120s,
-/// challenge 30s, resolution timeout 60s, no verifier.
+/// challenge 60s, resolution timeout 60s, no verifier.
 abstract contract ArkTestBase is Test {
     ArkRegistry internal registry;
     ArkEvidence internal evidence;
@@ -42,7 +42,7 @@ abstract contract ArkTestBase is Test {
     bytes32 internal constant SOURCE_C = keccak256("monitor-c");
 
     uint32 internal constant TTL = 120;
-    uint32 internal constant CHALLENGE = 30;
+    uint32 internal constant CHALLENGE = 60;
     uint32 internal constant RESOLUTION = 60;
     uint64 internal constant VALIDITY = 90;
     uint256 internal constant T0 = 1_000;
