@@ -4,11 +4,16 @@
 > local Anvil node (chain 31337). The Monad Testnet commands below are written down for later and
 > have not been run.
 
-Deployment has three steps. Each one is a separate command, and each can be checked before the next:
+These docs target the **ABI v1** contracts described in [`interfaces.md`](interfaces.md).
 
-1. **Deploy** (`script/Deploy.s.sol`): deploys `ArkRegistry`, `ArkEvidence`, `ArkStateEngine` and `ArkHub`, then calls `hub.setModules(...)`.
-2. **Finalize** (`script/finalize-manifest.sh`): checks the broadcast receipts, on-chain code and hub wiring, then writes `deployments/<chainId>.json`.
-3. **Demo setup** (`script/SetupDemo.s.sol`): registers the API health demo schema, policy, subject and monitor sources. Optional.
+Deployment has three steps, plus an optional demo. Each step is a separate command and can be checked before the next:
+
+1. **Deploy** (`script/Deploy.s.sol`): deploys `ArkRegistry` → `ArkEvidence` → `ArkStateEngine` → `ArkHub`, then calls `hub.setModules(...)`. If `ARK_OWNER` is set, it starts a two-step ownership transfer of both the registry and the hub.
+2. **Finalize** (`script/finalize-manifest.sh <rpc>`): checks the broadcast receipts, on-chain code, module wiring and ownership, then writes `deployments/<chainId>.json`.
+3. **Demo setup** (`script/SetupDemo.s.sol`, optional): registers the API health demo schema, policy, subject and monitor sources.
+4. **Demo finalize** (`script/finalize-manifest.sh --demo <rpc>`, optional): checks the demo receipts, reads subject, policy and sources back from chain, and adds a `demo` section to the manifest.
+
+On local Anvil only, `script/demo-local.sh` then runs an end-to-end smoke run (see [Smoke run](#smoke-run-local-anvil-only)).
 
 ## Prerequisites
 
@@ -45,30 +50,34 @@ Profiles:
 
 | Variable | Used by | Required | Meaning |
 |---|---|---|---|
-| `PRIVATE_KEY` | Deploy, SetupDemo | yes | Deployer key. It becomes the `ArkRegistry` owner and the initial `ArkHub` owner. For SetupDemo it must be the registry owner. |
-| `ARK_HUB_OWNER` | Deploy | no | Final hub owner. If set, hub ownership is transferred after `setModules`. Defaults to the deployer. |
-| `MONITOR_SIGNER_1`, `_2`, `_3` | SetupDemo | yes | Monitor signer **addresses** (never keys). |
-| `ARK_RESOLVER` | SetupDemo | no | Dispute resolver for the demo policy. Defaults to the broadcaster. |
+| `PRIVATE_KEY` | Deploy, SetupDemo, DemoScenario | yes | Deploy: deployer key; it constructs every module and is the initial owner of `ArkRegistry` and `ArkHub`. SetupDemo: must be the current registry owner; also becomes the demo subject creator. DemoScenario: relayer. |
+| `ARK_OWNER` | Deploy | no | Final owner of **both** `ArkRegistry` and `ArkHub`. Deploy calls `transferOwnership(ARK_OWNER)` on both; ARK_OWNER must then call `acceptOwnership()` on each. Defaults to the deployer (no transfer). |
+| `ARK_HUB_OWNER` | — | — | Removed in ABI v1. Deploy reverts `LegacyHubOwnerVariable()` if it is set, so an old `.env` cannot silently give the hub and registry different owners. |
+| `MONITOR_SIGNER_1`, `_2`, `_3` | SetupDemo | yes | Monitor signer **addresses** (never keys). Must be pairwise distinct: a signer can back at most one active source per subject. |
+| `ARK_RESOLVER` | SetupDemo | no | Resolver of the demo policy. Defaults to the broadcaster. |
 | `ARK_REGISTRY` | SetupDemo | no | Registry address. Defaults to `deployments/<chainId>.json`. |
+| `MONITOR_KEY_1`, `_2`, `_3` | DemoScenario | local only | Monitor signer keys for the smoke run. Set by `demo-local.sh` to Anvil dev keys; DemoScenario refuses any chain but 31337. |
 | `MONAD_TESTNET_RPC_URL` | foundry.toml alias `monad_testnet` | testnet only | RPC endpoint. |
 | `MONAD_EXPLORER_API_KEY` | foundry.toml `[etherscan]` | verification only | Explorer API key. |
 
 - Keep these in `.env`, which is git-ignored. Never commit a key.
-- `ArkRegistry` has no ownership transfer. The deployer key stays the registry owner for good, and only the registry owner can register schemas and policies.
+- Ownership of `ArkRegistry` and `ArkHub` is two-step (`transferOwnership` → `acceptOwnership`; `transferOwnership(address(0))` cancels). They are separate admins, so always give them the same owner. Only the registry owner can register schemas and policies, so run SetupDemo **before** ARK_OWNER accepts registry ownership, or run it with ARK_OWNER's key afterwards.
+- `ArkEvidence` and `ArkStateEngine` have no owner.
 
 ## Local Anvil
 
 ```bash
 anvil                                     # terminal 1, chain 31337 on :8545
-script/deploy-local.sh                    # terminal 2: deploy + finalize + demo setup
+script/deploy-local.sh                    # terminal 2: deploy + finalize + demo setup + demo finalize
+script/demo-local.sh                      # optional: end-to-end smoke run (see below)
 ```
 
 `script/deploy-local.sh` is the only file that contains keys: Anvil's public default dev keys, labelled as such.
 
 - It refuses to run unless the RPC reports chain id 31337.
-- It uses account 0 as deployer, registry owner, hub owner and resolver.
+- It uses account 0 as deployer, registry owner, hub owner, subject creator and resolver.
 - It uses accounts 1–3 as the three monitor signers.
-- It takes an optional RPC URL argument for a non-default port.
+- It takes an optional RPC URL argument for a non-default port, e.g. `script/deploy-local.sh http://127.0.0.1:8551`.
 
 The same steps by hand:
 
@@ -79,24 +88,47 @@ script/finalize-manifest.sh anvil
 
 export MONITOR_SIGNER_1=0x... MONITOR_SIGNER_2=0x... MONITOR_SIGNER_3=0x...
 forge script script/SetupDemo.s.sol:SetupDemo --rpc-url anvil --broadcast
+script/finalize-manifest.sh --demo anvil
 ```
 
-Read back the wiring and the demo:
+Read back the wiring and the demo. The tuple types follow the v1 structs in [`interfaces.md`](interfaces.md); `cast` decodes a wrong tuple without complaint, so keep them in sync. The subject id is **not** `keccak256` of a string any more: it is returned by `createSubject` and recorded in the manifest.
 
 ```bash
 M=deployments/31337.json
 HUB=$(jq -r .contracts.ArkHub.address $M); REG=$(jq -r .contracts.ArkRegistry.address $M)
-ENGINE=$(jq -r .contracts.ArkStateEngine.address $M)
+EV=$(jq -r .contracts.ArkEvidence.address $M); ENGINE=$(jq -r .contracts.ArkStateEngine.address $M)
+SUBJECT=$(jq -r .demo.subjectId $M); POLICY=$(jq -r .demo.policy.policyId $M)
 
 cast call $HUB "registry()(address)" --rpc-url anvil
 cast call $HUB "evidence()(address)" --rpc-url anvil
 cast call $HUB "stateEngine()(address)" --rpc-url anvil
+cast call $REG "owner()(address)" --rpc-url anvil;  cast call $REG "pendingOwner()(address)" --rpc-url anvil
+cast call $HUB "owner()(address)" --rpc-url anvil;  cast call $HUB "pendingOwner()(address)" --rpc-url anvil
 
-SUBJECT=$(cast keccak "ark-demo/api-health/status-api")
-cast call $REG "getSubject(bytes32)((address,bytes32,bytes32,bytes32,uint64,bool,bool))" $SUBJECT --rpc-url anvil
-cast call $REG "isAuthorizedSource(bytes32,bytes32,address)(bool)" $SUBJECT $(cast keccak monitor-1) $MONITOR_SIGNER_1 --rpc-url anvil
-cast call $ENGINE "getState(bytes32)((bytes32,uint64,uint64,bytes32,bool))" $SUBJECT --rpc-url anvil
+# Subject(creator, createdAt, sourceCount, active, exists, schemaId, policyId, metadataHash)
+cast call $REG "getSubject(bytes32)((address,uint64,uint8,bool,bool,bytes32,bytes32,bytes32))" $SUBJECT --rpc-url anvil
+# Policy(schemaId, familyId, previousPolicyId, version, minParticipants, minAgreeing, minAgreementBps,
+#        evidenceTTL, challengePeriod, resolutionTimeout, verifier, resolver, exists)
+cast call $REG "getPolicy(bytes32)((bytes32,bytes32,bytes32,uint32,uint16,uint16,uint16,uint32,uint32,uint32,address,address,bool))" $POLICY --rpc-url anvil
+# Source(signer, activeSince, active, exists), for monitor-1..3
+for n in 1 2 3; do
+  cast call $REG "getSource(bytes32,bytes32)((address,uint64,bool,bool))" $SUBJECT $(cast keccak monitor-$n) --rpc-url anvil
+done
+# StateRecord(currentState, version, lastTransitionAt, initialized, lastTransitionId)
+cast call $ENGINE "getState(bytes32)((bytes32,uint64,uint64,bool,bytes32))" $SUBJECT --rpc-url anvil
 ```
+
+### Smoke run (local Anvil only)
+
+`script/demo-local.sh [rpc-url]` exercises Evidence → Policy → State Transition on the demo subject. It needs a node prepared by `deploy-local.sh`. The monitor reports are **simulated**: there is no real probe, and each evidence hash is a placeholder.
+
+1. It mines one block past the newest source `activeSince`. Evidence observed at or before a source's `activeSince` (or the subject's `lastTransitionAt`) is accepted by `submitEvidence` but not counted by `proposeTransition`.
+2. `DemoScenario.propose()` reads each signer's nonce from `ArkEvidence.nonces`, signs one EIP-712 evidence item per monitor with Anvil dev keys 1–3 (monitor-1 OFFLINE, monitor-2 OFFLINE, monitor-3 HEALTHY; `observedAt` = chain time, `validUntil` = `observedAt + evidenceTTL`), relays all three from account 0, and proposes `OFFLINE` (2 of 3 agree, 6666 bps ≥ 6000).
+3. It shows that `HEALTHY` on the same evidence reverts `InsufficientQuorum(1, 2)` (a `cast call`, nothing is sent).
+4. A script cannot warp a live node, so the shell reads `challengeDeadline` from `getProposal` and advances Anvil with `cast rpc evm_increaseTime` + `cast rpc evm_mine`. The finalize window is only `evidenceTTL` (300 s) after the deadline, so it advances to the deadline and no further.
+5. `DemoScenario.finalizeProposal(proposalId)` finalizes, and the script prints the tx hashes and `getState`: `currentState = keccak256("OFFLINE")`, `version = 1`.
+
+It runs once per deployment. Afterwards the subject is `OFFLINE`, and proposing `OFFLINE` again reverts `InvalidTargetState`. Redeploy on a fresh Anvil to run it again.
 
 ## Demo configuration (SetupDemo)
 
@@ -105,13 +137,25 @@ All ids are `keccak256` of the string shown. The same values are public constant
 | Item | Value |
 |---|---|
 | Schema | `API_HEALTH_V1`, states `UNKNOWN` (initial), `HEALTHY`, `DEGRADED`, `OFFLINE` |
-| Policy | `API_HEALTH_V1/policy/v1`: minEvidence 2, minSources 2, minAgreementBps 6666 (2 of 3 agree: `2 × 10000 ≥ 3 × 6666`), evidenceTTL 300 s, challengePeriod 120 s, no external verifier |
-| Subject | `ark-demo/api-health/status-api` |
+| Policy | `API_HEALTH_V1/policy/v1`, version 1 (`previousPolicyId = 0`) |
+| minParticipants / minAgreeing | 2 / 2 |
+| minAgreementBps | 6000 |
+| evidenceTTL | 300 s (also the finalization window after the challenge period) |
+| challengePeriod | 120 s |
+| resolutionTimeout | 3600 s |
+| verifier | none (`address(0)`) |
+| resolver | `ARK_RESOLVER`, default the broadcaster |
+| Subject salt | `ark-demo/api-health/status-api`; `subjectId = computeSubjectId(creator, salt) = keccak256(abi.encode(chainid, registry, creator, salt))`, recorded as `demo.subjectId` |
 | Sources | `monitor-1`, `monitor-2`, `monitor-3` → `MONITOR_SIGNER_1..3` |
 
-- Policies are immutable. A changed policy is registered under a new id (`…/policy/v2`) and is never edited in place.
-- SetupDemo is not re-runnable against the same registry: the second `registerSchema` reverts with `AlreadyExists()`.
-- SetupDemo stops early with `NotRegistryOwner(...)` if the broadcaster is not the registry owner.
+The parameters live in `script/ApiHealthDemo.sol`, shared by SetupDemo and DemoScenario.
+
+Why 6000 bps: a proposal passes iff `agreeing × 10000 ≥ participants × bps`. With three monitors, 2 of 3 agreeing is 6666 bps, so 6000 passes it with margin (6667 or more would reject 2 of 3). The registry requires bps > 5000, so 1 of 2 never passes. Examples: 2 OFFLINE + 1 HEALTHY → `OFFLINE` passes, `HEALTHY` fails `InsufficientQuorum(1, 2)`; only two monitors reporting, 1 OFFLINE + 1 HEALTHY → neither passes.
+
+- Policies are immutable. A changed policy is registered under a new id (`…/policy/v2`) with `previousPolicyId` set to v1, and the subject creator migrates the subject with `migrateSubjectPolicy`. A policy is never edited in place.
+- SetupDemo is not re-runnable against the same registry: the second `registerSchema` reverts `SchemaAlreadyExists`.
+- SetupDemo stops early with `NotRegistryOwner(...)` if the broadcaster is not the registry owner, and with `DuplicateMonitorSigner(...)` if two monitor addresses are equal.
+- The demo policy has no verifier. A policy's verifier contract must be deployed before the policy, because `registerPolicy` requires code at a non-zero verifier address.
 
 ## Monad Testnet (documented, not executed)
 
@@ -128,10 +172,20 @@ forge script script/Deploy.s.sol:Deploy --rpc-url monad_testnet
 forge script script/Deploy.s.sol:Deploy --rpc-url monad_testnet --broadcast --slow
 script/finalize-manifest.sh monad_testnet
 
-# 3. Optional demo setup.
+# 3. Optional demo setup, then record it in the manifest.
 export MONITOR_SIGNER_1=0x... MONITOR_SIGNER_2=0x... MONITOR_SIGNER_3=0x...
 forge script script/SetupDemo.s.sol:SetupDemo --rpc-url monad_testnet --broadcast --slow
+script/finalize-manifest.sh --demo monad_testnet
+
+# 4. Only if ARK_OWNER was set: ARK_OWNER accepts ownership of both contracts, after the demo setup.
+#    Sign with ARK_OWNER's own wallet (e.g. --account <keystore> or --ledger), never PRIVATE_KEY.
+REG=$(jq -r .contracts.ArkRegistry.address deployments/10143.json)
+HUB=$(jq -r .contracts.ArkHub.address deployments/10143.json)
+cast send $REG "acceptOwnership()" --rpc-url monad_testnet --account <ark-owner>
+cast send $HUB "acceptOwnership()" --rpc-url monad_testnet --account <ark-owner>
 ```
+
+The smoke run (`demo-local.sh`, `DemoScenario`) is local only and refuses to run on any chain but 31337.
 
 Before broadcasting:
 
@@ -164,7 +218,7 @@ in place of `$SOURCIFY`.
 
 - The `[etherscan] monad_testnet` entry in `foundry.toml` points at `api-testnet.monadexplorer.com`. That URL predates Monad's current docs, which use Sourcify via BlockVision and MonadScan via Etherscan v2.
 - Re-check that entry before relying on it. `--verifier etherscan` may pick up its URL instead of Etherscan v2.
-- The Hub constructor argument is the **deployer**, not `ARK_HUB_OWNER`, because ownership is transferred after construction.
+- The Registry and Hub constructor argument is the **deployer**, not `ARK_OWNER`, because ownership is transferred after construction.
 
 ## The manifest
 
@@ -174,7 +228,7 @@ in place of `$SOURCIFY`.
 
 | Value | Meaning |
 |---|---|
-| `simulated` | Written by `Deploy.s.sol` to `<chainId>.pending.json`. Forge runs the script before it sends anything, so this proves nothing about any chain. It is never written to `<chainId>.json`. It holds only addresses, owners and codehashes: scripts cannot read `foundry.toml` or git (`fs_permissions` is limited to `./deployments`, `ffi` is off), so finalize adds `build`, `git` and transaction data. |
+| `simulated` | Written by `Deploy.s.sol` to `<chainId>.pending.json` (and by `SetupDemo.s.sol` to `<chainId>.demo.pending.json`; both git-ignored). Forge runs the script before it sends anything, so this proves nothing about any chain. It is never written to `<chainId>.json`. It holds only addresses, owners and codehashes: scripts cannot read `foundry.toml` or git (`fs_permissions` is limited to `./deployments`, `ffi` is off), so finalize adds `build`, `git` and transaction data. |
 | `local-anvil` | Finalized against chain 31337. Throwaway. `deployments/31337.json` is git-ignored. |
 | `broadcast` | Finalized against a public chain. Finalize refuses to overwrite one unless `FORCE=1`. |
 
@@ -183,18 +237,22 @@ Finalize only promotes a manifest when all of these hold:
 - Every receipt in `broadcast/Deploy.s.sol/<chainId>/run-latest.json` succeeded.
 - Every contract was created by that run at the recorded address.
 - `cast codehash` matches the simulated codehash.
-- `ArkHub.registry/evidence/stateEngine/owner` read back as expected.
+- `ArkHub.registry/evidence/stateEngine`, `ArkEvidence.registry` and `ArkStateEngine.registry/evidence` read back as expected.
+- `owner()` and `pendingOwner()` of both `ArkRegistry` and `ArkHub` match the manifest.
+
+`finalize-manifest.sh --demo` only adds the `demo` section when every SetupDemo receipt succeeded, every SetupDemo transaction went to the manifest's registry, and `getSubject`, `computeSubjectId`, `getPolicy`, `getSource` and `isAuthorizedSource` read back the values SetupDemo intended.
 
 ### Fields
 
 | Field | Meaning |
 |---|---|
-| `manifestVersion` | Manifest format version. Currently `1`. |
+| `manifestVersion` | Manifest format version. `2` since ABI v1 (owners.pendingOwner, demo section). |
 | `chainId` | Chain id reported by the RPC. |
 | `rpcAlias` | `foundry.toml` alias used to finalize. A raw URL is recorded as `anvil` or `custom`, because URLs can contain API keys. |
 | `deployer` | Address of `PRIVATE_KEY`. |
-| `owners.registry` | `ArkRegistry` owner. |
-| `owners.hub` | Current `ArkHub` owner. |
+| `owners.registry` | `ArkRegistry` owner after deployment (the deployer). |
+| `owners.hub` | `ArkHub` owner after deployment (the deployer). Always equal to `owners.registry`. |
+| `owners.pendingOwner` | `ARK_OWNER` if a transfer was started on both contracts, else the zero address. Not the owner until it calls `acceptOwnership()`. Read `owner()` on chain for the current owner. |
 | `contracts.<Name>.address` | Deployed address. |
 | `contracts.<Name>.runtimeCodehash` | `EXTCODEHASH` of the deployed code, immutables included. Check it with `cast codehash <address>`. |
 | `contracts.<Name>.artifactDeployedBytecodeKeccak256` | keccak256 of the compiler's `deployedBytecode`, immutables zeroed. See the note below this table. |
@@ -205,6 +263,14 @@ Finalize only promotes a manifest when all of these hold:
 | `git.commit` | Commit at finalize time. |
 | `git.dirty` | `true` if `src/`, `script/` or `foundry.toml` had uncommitted changes. Never broadcast with `dirty: true`. |
 | `simulatedAt` | `block.timestamp` seen by the deploy script. |
+| `demo.subjectId` | Subject id returned by `createSubject`. |
+| `demo.subjectSalt`, `demo.subjectSaltPreimage` | Salt passed to `createSubject` and the string it hashes. |
+| `demo.creator`, `demo.resolver` | Subject creator (configures sources) and policy resolver. |
+| `demo.metadataHash`, `demo.subjectCreatedAt`, `demo.subjectActive` | Subject fields read back from chain. |
+| `demo.schema` | Schema id, name, initial state and state names. |
+| `demo.policy` | Policy id, name, `familyId`, `version`, `previousPolicyId`, `minParticipants`, `minAgreeing`, `minAgreementBps`, `evidenceTTL`, `challengePeriod`, `resolutionTimeout`, `verifier`, `resolver`. |
+| `demo.sources.<name>` | `sourceId` (= keccak256 of the name), `signer`, `active`, `activeSince` read back from chain. |
+| `demo.txs` | `registerSchema`, `registerPolicy`, `createSubject` and `configureSource[]` transactions. |
 | `timestamp` | UTC finalize time. |
 
 About `artifactDeployedBytecodeKeccak256`:
@@ -220,7 +286,7 @@ cast keccak $(forge inspect ArkEvidence deployedBytecode)
 
 ## Changing constructors
 
-All construction lives in `Deploy._deployCore` in `script/Deploy.s.sol`. The current signatures are:
+All construction lives in `Deploy._deployCore` in `script/Deploy.s.sol`. The order is fixed: the `ArkStateEngine` constructor reverts `InvalidModule()` unless `evidence.registry() == registry`. The current signatures are:
 
 ```text
 ArkRegistry(address initialOwner)
