@@ -1,0 +1,73 @@
+{
+  "$schema": "./manifest.schema.json",
+  "manifestVersion": 1,
+  "status": "local-anvil",
+  "chainId": 31337,
+  "rpcAlias": "anvil",
+  "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+  "owners": {
+    "hub": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "registry": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
+  },
+  "contracts": {
+    "ArkEvidence": {
+      "address": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
+      "runtimeCodehash": "0xf190c3020739b7f6c67cfc62b675553cda7561fe5678293507907caaf893de89",
+      "artifactDeployedBytecodeKeccak256": "0x426b4aac1679346fcde9479c5a29795d0b356d976b803e84e86dd375be44c2c8",
+      "hasImmutables": true,
+      "deployTx": {
+        "hash": "0xc69473cb070733eba16091da3fff0bd917e0ee0ee3c1e4332af35eb715f6c5b9",
+        "blockNumber": 2
+      }
+    },
+    "ArkHub": {
+      "address": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+      "runtimeCodehash": "0x9e4b2e751b063d2a4a5175da2c17b27903e72158f51b48853be0d7ac7d41fb18",
+      "artifactDeployedBytecodeKeccak256": "0x9e4b2e751b063d2a4a5175da2c17b27903e72158f51b48853be0d7ac7d41fb18",
+      "hasImmutables": false,
+      "deployTx": {
+        "hash": "0x2d81b1e034a6430aefcb541b65886a893a0d4490beea619657b59351ae1984c9",
+        "blockNumber": 3
+      }
+    },
+    "ArkRegistry": {
+      "address": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+      "runtimeCodehash": "0xcf0f32853bb48fe6818be9f52342fac876cad984191215c36d4507c4f5ff6edf",
+      "artifactDeployedBytecodeKeccak256": "0xcf0f32853bb48fe6818be9f52342fac876cad984191215c36d4507c4f5ff6edf",
+      "hasImmutables": false,
+      "deployTx": {
+        "hash": "0x4516a06eab54515126b62c8f58ef9bb21bbba5487e9f00dc7fc2ad8fba41ace2",
+        "blockNumber": 1
+      }
+    },
+    "ArkStateEngine": {
+      "address": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+      "runtimeCodehash": "0x4d43486d591f373b2482b4baefc1dccc4512bc02666cc62a0342da1c0068b55e",
+      "artifactDeployedBytecodeKeccak256": "0x75eb20118ce28e622c3e4e6dfbb870af418c0421dc838c33cba998347d9bb2e6",
+      "hasImmutables": true,
+      "deployTx": {
+        "hash": "0xb3bf1cd7e033ea34f85896d86f18b4cace12a636035d0ed6fd88a24a84b67a6c",
+        "blockNumber": 3
+      }
+    }
+  },
+  "wiring": {
+    "setModulesTx": {
+      "hash": "0x87d76f57f02b41e9f5d2c30c87a6795b06a4fad45011fb7bfeb8c9ea3baad0d7",
+      "blockNumber": 4
+    }
+  },
+  "build": {
+    "compiler": "solc 0.8.24",
+    "optimizer": true,
+    "optimizerRuns": 200,
+    "viaIR": true,
+    "evmVersion": "cancun"
+  },
+  "git": {
+    "commit": "98a53c27744feaf6207746f5f5d5dc9835d6248b",
+    "dirty": false
+  },
+  "simulatedAt": 1797675875,
+  "timestamp": "2026-12-19T10:24:38Z"
+}
