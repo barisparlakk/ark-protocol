@@ -1,5 +1,5 @@
-import { Hero } from './routes/landing/Hero';
+import { LandingPage } from './routes/landing/LandingPage';
 
 export function App() {
-  return <Hero />;
+  return <LandingPage />;
 }

@@ -1,0 +1,245 @@
+.story {
+  position: relative;
+}
+
+.story-step {
+  position: relative;
+  min-height: 130svh;
+}
+
+.story-step:last-child {
+  min-height: 180svh;
+}
+
+.story-sticky {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  display: flex;
+  align-items: center;
+  padding-left: 78px;
+  padding-right: 40px;
+  pointer-events: none;
+}
+
+.story-card {
+  width: min(440px, 100%);
+  padding: 28px 30px;
+  border-radius: 16px;
+  background: var(--glass);
+  border: 1px solid rgba(255, 255, 255, 0.58);
+  backdrop-filter: blur(14px) saturate(1.25);
+  -webkit-backdrop-filter: blur(14px) saturate(1.25);
+  box-shadow: 0 12px 34px rgba(40, 48, 50, 0.14);
+  pointer-events: auto;
+  opacity: 0;
+  transform: translateY(16px);
+  transition:
+    opacity 400ms var(--ease-out),
+    transform 400ms var(--ease-out);
+}
+
+.story-card.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.story-card.is-static {
+  transition: none;
+}
+
+.story-step-line {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--mut);
+}
+
+.story-title {
+  margin: 0 0 14px;
+  font-size: 36px;
+  font-weight: 500;
+  line-height: 1.08;
+  letter-spacing: -0.04em;
+  color: var(--ink);
+}
+
+.story-body {
+  margin: 0 0 18px;
+  font-size: 18px;
+  line-height: 1.48;
+  color: var(--ink2);
+  max-width: 46ch;
+}
+
+.story-dl {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(17, 21, 21, 0.05);
+}
+
+.story-dl-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 5px 0;
+  border-top: 1px solid rgba(17, 21, 21, 0.07);
+}
+
+.story-dl-row:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.story-dl-row:last-child {
+  padding-bottom: 0;
+}
+
+.story-dl dt {
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--mut);
+  flex-shrink: 0;
+}
+
+.story-dl dd {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ink);
+  text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.story-dl .mono {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  letter-spacing: -0.01em;
+}
+
+.story-dl .num {
+  font-variant-numeric: tabular-nums;
+}
+
+.story-dl dd.story-status-value {
+  color: var(--off);
+  font-weight: 600;
+}
+
+.story-note {
+  margin: 10px 0 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--mut);
+}
+
+.story-challenge {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(17, 21, 21, 0.05);
+}
+
+.story-challenge-label {
+  display: block;
+  margin-bottom: 10px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--amb);
+  font-variant-numeric: tabular-nums;
+}
+
+.story-progress-track {
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(17, 21, 21, 0.1);
+  overflow: hidden;
+}
+
+.story-progress-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--amb);
+  transform-origin: left center;
+  will-change: transform;
+}
+
+@media (max-width: 759px) {
+  .story-step {
+    min-height: 130svh;
+  }
+
+  .story-step:last-child {
+    min-height: 180svh;
+  }
+
+  .story-sticky {
+    position: sticky;
+    top: 0;
+    height: 100svh;
+    display: flex;
+    align-items: flex-end;
+    width: 100%;
+    padding: 0 16px 16px;
+  }
+
+  .story-card {
+    width: 100%;
+    max-height: 46svh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 13px 16px;
+  }
+
+  .story-step-line {
+    margin-bottom: 4px;
+  }
+
+  .story-title {
+    font-size: 28px;
+    line-height: 1.04;
+    margin-bottom: 6px;
+  }
+
+  .story-body {
+    font-size: 16px;
+    line-height: 1.38;
+    margin-bottom: 9px;
+  }
+
+  .story-dl {
+    padding: 7px 10px;
+  }
+
+  .story-dl-row {
+    padding: 2.5px 0;
+  }
+
+  .story-dl dt,
+  .story-dl dd {
+    font-size: 13px;
+    line-height: 1.3;
+  }
+
+  .story-dl .mono {
+    font-size: 12px;
+  }
+
+  .story-note {
+    margin-top: 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .story-card {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+}
