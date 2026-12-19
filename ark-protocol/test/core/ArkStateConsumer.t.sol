@@ -43,7 +43,7 @@ contract ArkStateConsumerTest is ArkTestBase {
         vm.prank(creator);
         engine.challenge(id, keccak256("bad"));
         vm.prank(resolver);
-        engine.resolveChallenge(id, true);
+        engine.upholdChallenge(id);
         _skip(CHALLENGE + 1);
         (bytes32 state, uint64 version) = consumer.read();
         assertEq(state, UNKNOWN);

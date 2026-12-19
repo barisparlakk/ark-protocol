@@ -14,8 +14,10 @@ import {
     EmptyReturnVerifier,
     GasBurnerVerifier,
     ReturnBombVerifier,
-    GasHungryApprover
+    GasHungryApprover,
+    ToggleVerifier
 } from "../mocks/MockVerifiers.sol";
+import {IArkVerifier} from "../../src/interfaces/IArkVerifier.sol";
 
 contract ArkVerifierTest is ArkTestBase {
     uint256 private nextSalt;
@@ -132,6 +134,73 @@ contract ArkVerifierTest is ArkTestBase {
             }
         }
         revert("InsufficientGasForVerifier never observed");
+    }
+
+    // ------------------------------------------------------- finalize re-call
+
+    /// Unchanged evidence set: finalize does not call the verifier again.
+    function test_verifier_notRecalledWhenSetUnchanged() public {
+        ToggleVerifier v = new ToggleVerifier();
+        bytes32 s = _ready(address(v));
+        bytes32 id = engine.proposeTransition(s, OFFLINE);
+        v.setApprove(false); // would reject if asked
+        _skip(CHALLENGE);
+        vm.expectCall(address(v), abi.encodeWithSelector(IArkVerifier.verify.selector), 0);
+        engine.finalize(id);
+        assertEq(engine.getState(s).currentState, OFFLINE);
+    }
+
+    /// Changed evidence set: finalize calls the verifier with the same proposalId and the
+    /// finalize-time ids, and a rejection blocks finalization.
+    function test_verifier_recalledOnChangedSet() public {
+        ToggleVerifier v = new ToggleVerifier();
+        bytes32 s = _ready(address(v));
+        bytes32 a = engine.evidence().latestEvidenceId(s, SOURCE_A);
+        bytes32 b = engine.evidence().latestEvidenceId(s, SOURCE_B);
+        bytes32 id = engine.proposeTransition(s, OFFLINE);
+        _skip(1);
+        bytes32 c = _submitFor(s, keyC, SOURCE_C, OFFLINE);
+        _skip(CHALLENGE);
+
+        v.setApprove(false);
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.VerifierRejected.selector, address(v)));
+        engine.finalize(id);
+
+        v.setApprove(true);
+        vm.expectCall(
+            address(v), abi.encodeCall(IArkVerifier.verify, (id, s, UNKNOWN, OFFLINE, _ids(a, b, c))), 1
+        );
+        engine.finalize(id);
+        assertEq(engine.getState(s).currentState, OFFLINE);
+    }
+
+    /// The finalize-time verifier call has the same starvation guard as at propose.
+    function test_verifier_finalizeInsufficientGas() public {
+        bytes32 s = _ready(address(new GasHungryApprover(140_000)));
+        bytes32 id = engine.proposeTransition(s, OFFLINE);
+        _skip(1);
+        _submitFor(s, keyC, SOURCE_C, OFFLINE);
+        _skip(CHALLENGE);
+        bytes memory data = abi.encodeCall(IArkStateEngine.finalize, (id));
+
+        bool sawInsufficient;
+        bool sawSuccess;
+        for (uint256 gasLimit = 100_000; gasLimit <= 700_000; gasLimit += 2_500) {
+            uint256 snap = vm.snapshotState();
+            (bool ok, bytes memory ret) = address(engine).call{gas: gasLimit}(data);
+            if (ok) {
+                sawSuccess = true;
+                assertEq(engine.getState(s).version, 1);
+            } else if (ret.length >= 4 && bytes4(ret) == IArkStateEngine.InsufficientGasForVerifier.selector) {
+                sawInsufficient = true;
+                assertFalse(sawSuccess, "insufficient-gas after a success at lower gas");
+            } else {
+                assertEq(ret.length, 0, "verifier starved or unexpected revert");
+            }
+            vm.revertToState(snap);
+        }
+        assertTrue(sawInsufficient, "threshold never hit");
+        assertTrue(sawSuccess, "never succeeded");
     }
 
     function _slice(bytes memory ret) private pure returns (bytes memory out) {

@@ -6,7 +6,7 @@ import {IArkEvidence} from "./IArkEvidence.sol";
 
 /// @title IArkStateEngine
 /// @notice External surface of the state engine: Evidence -> Policy -> State Transition with a
-///         bounded challenge/resolution flow.
+///         bounded challenge/resolution flow and an evidence re-check at finalization.
 interface IArkStateEngine {
     // ------------------------------------------------------------------ types
 
@@ -40,11 +40,17 @@ interface IArkStateEngine {
         bytes32 lastTransitionId;
     }
 
-    /// @notice A transition proposal.
-    /// @param challengeDeadline Challenge allowed while `now < challengeDeadline`; finalize allowed
-    ///        from `challengeDeadline` (after a dismissed challenge: from the resolution time).
-    /// @param expiresAt Finalize allowed while `now <= expiresAt`; afterwards the proposal can only expire.
-    /// @param challengedAt Timestamp of the (single) challenge, 0 if never challenged.
+    /// @notice A transition proposal. Records the propose-time evidence snapshot; the set actually
+    ///         used at finalization is reported in `StateTransitioned`.
+    /// @param proposedAt Challenges are accepted while `now < proposedAt + policy.challengePeriod`
+    ///        (the original deadline), whatever happens to `challengeDeadline`.
+    /// @param challengeDeadline Finalize allowed from this time. Starts at the original deadline;
+    ///        a dismissal at a later time moves it to the dismissal time (it never moves earlier).
+    /// @param expiresAt Finalize allowed while `now <= expiresAt`; afterwards the proposal can only
+    ///        expire. Always `challengeDeadline + evidenceTTL`.
+    /// @param challengedAt Timestamp of the latest challenge, 0 if never challenged.
+    /// @param participants Propose-time participant count.
+    /// @param agreeing Propose-time agreeing count.
     struct Proposal {
         bytes32 subjectId;
         bytes32 policyId;
@@ -89,8 +95,9 @@ interface IArkStateEngine {
         bytes32 reasonHash,
         uint64 resolveBy
     );
-    /// @dev `challengeUpheld == true` moves the proposal to Rejected. Otherwise it returns to
-    ///      Pending and is finalizable from `challengeDeadline` until `expiresAt`.
+    /// @dev Emitted by `upholdChallenge` (`challengeUpheld == true`, proposal Rejected) and by
+    ///      `dismissChallenge` (`challengeUpheld == false`, proposal back to Pending, finalizable from
+    ///      `challengeDeadline` until `expiresAt`). Deadlines are the post-resolution values.
     event ChallengeResolved(
         bytes32 indexed proposalId,
         bytes32 indexed subjectId,
@@ -100,13 +107,20 @@ interface IArkStateEngine {
         uint64 expiresAt
     );
     event ProposalExpired(bytes32 indexed proposalId, bytes32 indexed subjectId, ExpiryReason reason);
+    /// @dev `evidenceIds`, `agreeing` and `participants` are the finalize-time set that passed the
+    ///      policy, in source registration order; `evidenceRoot = keccak256(abi.encode(evidenceIds))`.
+    ///      It can differ from the proposal's set when sources reported again during the window.
     event StateTransitioned(
         bytes32 indexed subjectId,
         bytes32 indexed proposalId,
         address indexed finalizer,
         bytes32 previousState,
         bytes32 newState,
-        uint64 version
+        uint64 version,
+        bytes32 evidenceRoot,
+        bytes32[] evidenceIds,
+        uint8 agreeing,
+        uint8 participants
     );
 
     // ----------------------------------------------------------------- errors
@@ -116,6 +130,7 @@ interface IArkStateEngine {
     error SubjectNotActive(bytes32 subjectId);
     error InvalidTargetState(bytes32 toState);
     error InsufficientParticipation(uint256 participants, uint256 required);
+    error InsufficientParticipationShare(uint256 participants, uint256 activeSources, uint16 minParticipationBps);
     error InsufficientQuorum(uint256 agreeing, uint256 required);
     error InsufficientAgreement(uint256 agreeing, uint256 participants, uint256 requiredBps);
     error ProposalAlreadyExists(bytes32 proposalId);
@@ -142,7 +157,8 @@ interface IArkStateEngine {
     function initializeSubject(bytes32 subjectId) external;
     function proposeTransition(bytes32 subjectId, bytes32 toState) external returns (bytes32 proposalId);
     function challenge(bytes32 proposalId, bytes32 reasonHash) external;
-    function resolveChallenge(bytes32 proposalId, bool challengeUpheld) external;
+    function upholdChallenge(bytes32 proposalId) external;
+    function dismissChallenge(bytes32 proposalId) external;
     function finalize(bytes32 proposalId) external;
     function expireProposal(bytes32 proposalId) external;
 

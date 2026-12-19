@@ -4,117 +4,17 @@ pragma solidity 0.8.24;
 // Security review pass 2: PoCs for findings that are open on the ABI v1 candidate (base 4dba7fb).
 // Each test PASSES WHILE THE ISSUE IS PRESENT. When a fix lands, the matching test is expected to
 // fail; then turn it into a regression test (expect revert) instead of "repairing" it.
+// Core hardening round 2 fixed N-01, N-02, N-03, N-06, N-09, H-02b, H-03, M-01, M-02 and M-03;
+// their tests now live in ArkPass2Regression.t.sol. What remains here is accepted as is and
+// documented (N-04, N-05, N-07, N-08).
 // Finding ids (N-xx, and pass-1 ids still open) refer to security/review-pass2.md.
 // Run from ark-protocol/: FOUNDRY_TEST=security/poc forge test -vvv
 
 import {ArkPass2Base} from "./ArkPass2Base.sol";
 import {IArkRegistry} from "../../src/interfaces/IArkRegistry.sol";
-import {IArkEvidence} from "../../src/interfaces/IArkEvidence.sol";
 import {IArkStateEngine} from "../../src/interfaces/IArkStateEngine.sol";
 
 contract ArkPass2FindingsTest is ArkPass2Base {
-    // ------------------------------------------------------------------ N-01
-
-    /// N-01: the agreement denominator is "fresh evidence at the moment of proposing", and every
-    /// finalized transition resets it to zero. 2 colluding sources out of 5 report first after a
-    /// transition and get a proposal through that the full source set rejects one second later.
-    /// Policy (3, 2, 6000): at least 3 participants, 2 agreeing, 60%.
-    function test_N01_minorityWinsTheSnapshotAfterATransition() public {
-        bytes32 s = _subjectWithPolicy(keccak256("P-3-2-6000"), _config(3, 2, 6_000), keccak256("n01"));
-        _addDE(s);
-
-        // Version 1: all five monitors report HEALTHY.
-        _submitFor(s, keyA, SOURCE_A, HEALTHY);
-        _submitFor(s, keyB, SOURCE_B, HEALTHY);
-        _submitFor(s, keyC, SOURCE_C, HEALTHY);
-        _submitFor(s, keyD, SOURCE_D, HEALTHY);
-        _submitFor(s, keyE, SOURCE_E, HEALTHY);
-        bytes32 p0 = engine.proposeTransition(s, HEALTHY);
-        _skip(CHALLENGE);
-        engine.finalize(p0);
-
-        // First second after the transition: A and B (colluding) report OFFLINE; honest C happens
-        // to report HEALTHY in the same second. D and E have not reported since the transition.
-        _skip(1);
-        _submitFor(s, keyA, SOURCE_A, OFFLINE);
-        _submitFor(s, keyB, SOURCE_B, OFFLINE);
-        _submitFor(s, keyC, SOURCE_C, HEALTHY);
-        bytes32 attack = engine.proposeTransition(s, OFFLINE);
-        assertEq(_proposal(attack).participants, 3);
-        assertEq(_proposal(attack).agreeing, 2); // 6666 bps >= 6000
-
-        // D and E report HEALTHY one second later, well inside the challenge window.
-        _skip(1);
-        _submitFor(s, keyD, SOURCE_D, HEALTHY);
-        _submitFor(s, keyE, SOURCE_E, HEALTHY);
-
-        // The same rule over the evidence that exists now rejects OFFLINE...
-        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.InsufficientAgreement.selector, 2, 5, 6_000));
-        engine.proposeTransition(s, OFFLINE);
-
-        // ...but the snapshot proposal ignores the later dissent and finalizes unless a stakeholder
-        // challenges and the resolver upholds.
-        _warp(_proposal(attack).challengeDeadline);
-        engine.finalize(attack);
-        assertEq(engine.getState(s).currentState, OFFLINE);
-    }
-
-    // ------------------------------------------------------------------ N-02
-
-    /// N-02: finalize does not re-check the evidence. A proposal whose sources have since flipped
-    /// still finalizes anywhere in [challengeDeadline, expiresAt]. An older proposal always has the
-    /// earlier deadline, so it wins the race; and because `lastTransitionAt` is the finalize time,
-    /// it also erases the newer evidence that contradicted it.
-    function test_N02_staleProposalFinalizesAndErasesNewerEvidence() public {
-        bytes32 p1 = _proposeWithTwo(OFFLINE); // t=1010, deadline 1070
-        _warp(_proposal(p1).challengeDeadline + 1); // nobody finalized; the API recovered
-
-        _submit(keyA, SOURCE_A, HEALTHY);
-        _submit(keyB, SOURCE_B, HEALTHY);
-        _submit(keyC, SOURCE_C, HEALTHY);
-        bytes32 p2 = engine.proposeTransition(subject, HEALTHY); // 3/3 agree
-
-        // Anyone finalizes the stale OFFLINE proposal in the same second.
-        vm.prank(stranger);
-        engine.finalize(p1);
-        assertEq(engine.getState(subject).currentState, OFFLINE);
-
-        // All three HEALTHY observations are now at the floor and must be re-attested.
-        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.InsufficientParticipation.selector, 0, 2));
-        engine.proposeTransition(subject, HEALTHY);
-
-        _warp(_proposal(p2).challengeDeadline);
-        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.StaleProposal.selector, p2));
-        engine.finalize(p2);
-    }
-
-    // ------------------------------------------------------------------ N-03
-
-    /// N-03: the single challenge slot can be pre-empted. An agreeing source (allied with the
-    /// proposer) challenges at once with a junk reason; the resolver correctly dismisses it; the
-    /// proposal becomes final immediately and every other stakeholder is locked out.
-    function test_N03_alliedChallengePreemptsTheWindow() public {
-        bytes32 pid = _proposeWithTwo(OFFLINE); // A and B agree
-        uint64 originalDeadline = _proposal(pid).challengeDeadline;
-        _skip(1);
-
-        vm.prank(signerA);
-        engine.challenge(pid, keccak256("junk"));
-        vm.prank(resolver);
-        engine.resolveChallenge(pid, false); // dismissing a junk challenge is the right call
-
-        vm.prank(signerC);
-        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.AlreadyChallenged.selector, pid));
-        engine.challenge(pid, REASON);
-        vm.prank(creator);
-        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.AlreadyChallenged.selector, pid));
-        engine.challenge(pid, REASON);
-
-        engine.finalize(pid);
-        assertLt(_now(), originalDeadline - 20); // finalized ~59 s before the original deadline
-        assertEq(engine.getState(subject).currentState, OFFLINE);
-    }
-
     // ------------------------------------------------------------------ N-04
 
     /// N-04: while the resolver is silent, one active source signer (here the outvoted C) turns every
@@ -173,21 +73,6 @@ contract ArkPass2FindingsTest is ArkPass2Base {
         }
     }
 
-    // ------------------------------------------------------------------ N-06
-
-    /// N-06: the resolver alone can veto any proposal: it may challenge, then uphold its own
-    /// challenge. The rejected snapshot is burned.
-    function test_N06_resolverAloneCanVeto() public {
-        bytes32 pid = _proposeWithTwo(OFFLINE);
-        vm.startPrank(resolver);
-        engine.challenge(pid, REASON);
-        engine.resolveChallenge(pid, true);
-        vm.stopPrank();
-        assertEq(uint8(_status(pid)), uint8(IArkStateEngine.ProposalStatus.Rejected));
-        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.ProposalAlreadyExists.selector, pid));
-        engine.proposeTransition(subject, OFFLINE);
-    }
-
     // ------------------------------------------------------------------ N-07
 
     /// N-07 (negative result): deterministic proposal ids are not a griefing lever. A front-runner
@@ -233,38 +118,5 @@ contract ArkPass2FindingsTest is ArkPass2Base {
         vm.stopPrank();
         assertEq(registry.getSubjectSources(subject).length, 16);
         assertEq(registry.sourceOfSigner(subject, signerD), SOURCE_C);
-    }
-
-    // ----------------------------------------------------- pass-1 ids still open
-
-    /// H-02b (partially fixed): after a dismissed challenge, `expiresAt = resolvedAt + evidenceTTL`,
-    /// so a proposal can finalize long after all of its evidence expired.
-    function test_H02b_dismissalFinalizesAfterEvidenceExpiry() public {
-        bytes32 pid = _proposeWithTwo(OFFLINE); // evidence valid until 1100
-        uint64 evidenceValidUntil = _now() + VALIDITY;
-        _warp(_proposal(pid).challengeDeadline - 1);
-        vm.prank(creator);
-        engine.challenge(pid, REASON);
-        _warp(_proposal(pid).challengedAt + RESOLUTION);
-        vm.prank(resolver);
-        engine.resolveChallenge(pid, false);
-
-        _warp(_proposal(pid).expiresAt);
-        assertGt(_now(), evidenceValidUntil + 100);
-        engine.finalize(pid);
-        assertEq(engine.getState(subject).currentState, OFFLINE);
-    }
-
-    /// H-03 (partially fixed): revoking or rotating a counted source after the proposal exists
-    /// does not stop it from finalizing. The creator must challenge before the deadline.
-    function test_H03_revocationAfterProposalDoesNotStopFinalize() public {
-        bytes32 pid = _proposeWithTwo(OFFLINE);
-        vm.startPrank(creator);
-        registry.configureSource(subject, SOURCE_A, signerA, false); // compromised key revoked
-        registry.configureSource(subject, SOURCE_B, signerD, true); // compromised key rotated
-        vm.stopPrank();
-        _skip(CHALLENGE);
-        engine.finalize(pid);
-        assertEq(engine.getState(subject).currentState, OFFLINE);
     }
 }

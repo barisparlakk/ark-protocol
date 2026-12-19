@@ -36,7 +36,8 @@ contract ArkPass2RegressionTest is ArkPass2Base {
     // ------------------------------------------------------------------ C-01
 
     /// C-01 (pass 1: free repeatable challenges, upheld restarts the window, no resolver deadline).
-    /// v1: stakeholders only, one challenge per proposal, resolver timeout expires the proposal.
+    /// v1: stakeholders only, one challenge per stakeholder and none after the original deadline,
+    /// resolver timeout expires the proposal.
     function test_C01_challengeIsGatedSingleAndTimeBounded() public {
         bytes32 pid = _proposeWithTwo(OFFLINE);
 
@@ -60,17 +61,25 @@ contract ArkPass2RegressionTest is ArkPass2Base {
         emit IArkStateEngine.ProposalExpired(pid, subject, IArkStateEngine.ExpiryReason.ResolverTimeout);
         engine.expireProposal(pid);
 
-        // Dismissal ends the dispute game: no second challenge, finalizable at once.
+        // Dismissal no longer ends the dispute game early: the same stakeholder cannot challenge
+        // twice, and finalize still waits for the original deadline.
         _skip(1);
         _submit(keyC, SOURCE_C, OFFLINE);
         bytes32 pid2 = engine.proposeTransition(subject, OFFLINE);
         vm.prank(signerC);
         engine.challenge(pid2, REASON);
         vm.prank(resolver);
-        engine.resolveChallenge(pid2, false);
+        engine.dismissChallenge(pid2);
         vm.prank(signerC);
         vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.AlreadyChallenged.selector, pid2));
         engine.challenge(pid2, REASON);
+        uint64 deadline = _proposal(pid2).challengeDeadline;
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.ChallengeWindowActive.selector, deadline));
+        engine.finalize(pid2);
+        _warp(deadline);
+        // Finalize re-checks the evidence; A and B's t=1010 reports have lapsed by now.
+        _submit(keyA, SOURCE_A, OFFLINE);
+        _submit(keyB, SOURCE_B, OFFLINE);
         engine.finalize(pid2);
         assertEq(engine.getState(subject).currentState, OFFLINE);
     }
@@ -120,8 +129,7 @@ contract ArkPass2RegressionTest is ArkPass2Base {
     }
 
     /// H-02b (pass 1: finalize 30 days after evidence expiry). v1: an unchallenged proposal cannot
-    /// finalize after `expiresAt = challengeDeadline + evidenceTTL`. (The dismissed-challenge path is
-    /// still open; see ArkPass2Findings.test_H02b_dismissalFinalizesAfterEvidenceExpiry.)
+    /// finalize after `expiresAt = challengeDeadline + evidenceTTL`.
     function test_H02b_unchallengedFinalizeWindowIsBounded() public {
         bytes32 pid = _proposeWithTwo(OFFLINE);
         uint64 expiresAt = _proposal(pid).expiresAt;
@@ -139,7 +147,7 @@ contract ArkPass2RegressionTest is ArkPass2Base {
 
     /// H-03 (pass 1: revoked and rotated keys' evidence still formed a quorum).
     /// v1 propose-time: evidence must be signed by the source's current signer and observed after
-    /// its `activeSince`. (Finalize-time revocation is still open; see the findings file.)
+    /// its `activeSince`. (Finalize time: see test_H03_revocationAfterProposalStopsFinalize.)
     function test_H03_revokedOrRotatedEvidenceNotCountedAtPropose() public {
         _submit(keyA, SOURCE_A, OFFLINE);
         _submit(keyB, SOURCE_B, OFFLINE);
@@ -168,6 +176,39 @@ contract ArkPass2RegressionTest is ArkPass2Base {
         _submit(keyD, SOURCE_C, OFFLINE);
         bytes32 pid = engine.proposeTransition(subject, OFFLINE);
         assertEq(_proposal(pid).participants, 2);
+    }
+
+    /// H-02b (pass 2: after a dismissed challenge a proposal finalized >100 s after all of its
+    /// evidence expired). v1: finalize re-checks the evidence, so lapsed evidence no longer counts.
+    function test_H02b_dismissalCannotFinalizeOnExpiredEvidence() public {
+        bytes32 pid = _proposeWithTwo(OFFLINE); // evidence valid until proposedAt + 90
+        uint64 evidenceValidUntil = _now() + VALIDITY;
+        _warp(_proposal(pid).challengeDeadline - 1);
+        vm.prank(creator);
+        engine.challenge(pid, REASON);
+        _warp(_proposal(pid).challengedAt + RESOLUTION);
+        vm.prank(resolver);
+        engine.dismissChallenge(pid);
+
+        _warp(_proposal(pid).expiresAt);
+        assertGt(_now(), evidenceValidUntil + 100);
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.InsufficientParticipation.selector, 0, 2));
+        engine.finalize(pid);
+        assertEq(engine.getState(subject).currentState, UNKNOWN);
+    }
+
+    /// H-03 (pass 2: revoking or rotating a counted source after the proposal did not stop it).
+    /// v1: finalize re-checks signer and activeSince, so revoked and rotated keys no longer count.
+    function test_H03_revocationAfterProposalStopsFinalize() public {
+        bytes32 pid = _proposeWithTwo(OFFLINE);
+        vm.startPrank(creator);
+        registry.configureSource(subject, SOURCE_A, signerA, false); // compromised key revoked
+        registry.configureSource(subject, SOURCE_B, signerD, true); // compromised key rotated
+        vm.stopPrank();
+        _skip(CHALLENGE);
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.InsufficientParticipation.selector, 0, 2));
+        engine.finalize(pid);
+        assertEq(engine.getState(subject).currentState, UNKNOWN);
     }
 
     // ------------------------------------------------------------------ H-04
@@ -263,9 +304,9 @@ contract ArkPass2RegressionTest is ArkPass2Base {
         engine.challenge(pid, REASON);
         vm.prank(resolver);
         vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.UnauthorizedResolver.selector, resolver));
-        engine.resolveChallenge(pid, false);
+        engine.dismissChallenge(pid);
         vm.prank(resolver2);
-        engine.resolveChallenge(pid, false);
+        engine.dismissChallenge(pid);
     }
 
     /// M-09 (pass 1: one key under two sourceIds met a two-source quorum alone).
@@ -483,5 +524,145 @@ contract ArkPass2RegressionTest is ArkPass2Base {
         bytes memory sig = _signEvidence(keyA, subject, SOURCE_A, keccak256("p"), bogus, observedAt, observedAt + 60, 0);
         vm.expectRevert(abi.encodeWithSelector(IArkEvidence.InvalidOutcome.selector, bogus));
         evidence.submitEvidence(subject, SOURCE_A, keccak256("p"), bogus, observedAt, observedAt + 60, 0, sig);
+    }
+
+    // ------------------------------------------------------------------ N-*
+
+    /// N-01 (pass 2: 2 colluding sources out of 5 reported first after a transition and finalized a
+    /// proposal the full source set rejected one second later). v1, two independent fixes:
+    /// finalize re-aggregates, so the later dissent blocks the snapshot proposal.
+    function test_N01_laterDissentBlocksTheSnapshotAtFinalize() public {
+        bytes32 s = _subjectWithPolicy(keccak256("P-3-2-6000"), _config(3, 2, 6_000), keccak256("n01"));
+        bytes32 attack = _n01Attack(s);
+        assertEq(_proposal(attack).participants, 3);
+        assertEq(_proposal(attack).agreeing, 2); // the snapshot itself still passes at propose
+
+        // D and E report HEALTHY one second later, well inside the challenge window.
+        _skip(1);
+        _submitFor(s, keyD, SOURCE_D, HEALTHY);
+        _submitFor(s, keyE, SOURCE_E, HEALTHY);
+
+        _warp(_proposal(attack).challengeDeadline);
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.InsufficientAgreement.selector, 2, 5, 6_000));
+        engine.finalize(attack);
+        assertEq(engine.getState(s).currentState, HEALTHY);
+    }
+
+    /// N-01 with minParticipationBps: a policy that requires 80% of the active sources to have
+    /// reported rejects the 3-of-5 snapshot at propose time, even if D and E never report.
+    function test_N01_participationShareRejectsTheSnapshot() public {
+        IArkRegistry.PolicyConfig memory c = _config(3, 2, 6_000);
+        c.minParticipationBps = 8_000;
+        bytes32 s = _subjectWithPolicy(keccak256("P-3-2-6000-80"), c, keccak256("n01-share"));
+        _addDE(s);
+        _n01Healthy(s);
+
+        _skip(1);
+        _submitFor(s, keyA, SOURCE_A, OFFLINE);
+        _submitFor(s, keyB, SOURCE_B, OFFLINE);
+        _submitFor(s, keyC, SOURCE_C, HEALTHY);
+        vm.expectRevert(
+            abi.encodeWithSelector(IArkStateEngine.InsufficientParticipationShare.selector, 3, 5, uint16(8_000))
+        );
+        engine.proposeTransition(s, OFFLINE);
+    }
+
+    /// All five monitors report HEALTHY and the subject finalizes HEALTHY.
+    function _n01Healthy(bytes32 s) private {
+        _submitFor(s, keyA, SOURCE_A, HEALTHY);
+        _submitFor(s, keyB, SOURCE_B, HEALTHY);
+        _submitFor(s, keyC, SOURCE_C, HEALTHY);
+        _submitFor(s, keyD, SOURCE_D, HEALTHY);
+        _submitFor(s, keyE, SOURCE_E, HEALTHY);
+        bytes32 p0 = engine.proposeTransition(s, HEALTHY);
+        _skip(CHALLENGE);
+        engine.finalize(p0);
+    }
+
+    /// First second after the transition: colluding A and B report OFFLINE, honest C reports
+    /// HEALTHY, D and E have not reported yet. Returns the OFFLINE snapshot proposal.
+    function _n01Attack(bytes32 s) private returns (bytes32) {
+        _addDE(s);
+        _n01Healthy(s);
+        _skip(1);
+        _submitFor(s, keyA, SOURCE_A, OFFLINE);
+        _submitFor(s, keyB, SOURCE_B, OFFLINE);
+        _submitFor(s, keyC, SOURCE_C, HEALTHY);
+        return engine.proposeTransition(s, OFFLINE);
+    }
+
+    /// N-02 (pass 2: a stale proposal finalized after its sources flipped and erased the newer
+    /// evidence). v1: finalize re-aggregates, so the stale proposal fails and the newer one wins.
+    function test_N02_staleProposalCannotFinalizeAfterFlip() public {
+        bytes32 p1 = _proposeWithTwo(OFFLINE); // t=1010, deadline 1070
+        _warp(_proposal(p1).challengeDeadline + 1); // nobody finalized; the API recovered
+
+        _submit(keyA, SOURCE_A, HEALTHY);
+        _submit(keyB, SOURCE_B, HEALTHY);
+        _submit(keyC, SOURCE_C, HEALTHY);
+        bytes32 p2 = engine.proposeTransition(subject, HEALTHY); // 3/3 agree
+
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.InsufficientQuorum.selector, 0, 2));
+        engine.finalize(p1);
+
+        _warp(_proposal(p2).challengeDeadline);
+        engine.finalize(p2);
+        assertEq(engine.getState(subject).currentState, HEALTHY);
+    }
+
+    /// N-03 (pass 2: an allied source pre-empted the single challenge slot with a junk challenge;
+    /// after its dismissal the proposal was final at once and everyone else was locked out).
+    /// v1: the dismissal keeps the original window and every other stakeholder can still challenge.
+    function test_N03_alliedChallengeCannotPreemptTheWindow() public {
+        bytes32 pid = _proposeWithTwo(OFFLINE); // A and B agree
+        uint64 originalDeadline = _proposal(pid).challengeDeadline;
+        _skip(1);
+
+        vm.prank(signerA);
+        engine.challenge(pid, keccak256("junk"));
+        vm.prank(resolver);
+        engine.dismissChallenge(pid); // dismissing a junk challenge is the right call
+
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.ChallengeWindowActive.selector, originalDeadline));
+        engine.finalize(pid);
+
+        // The honest dissenter still gets its challenge, and the resolver can rule on it.
+        vm.prank(signerC);
+        engine.challenge(pid, REASON);
+        vm.prank(resolver);
+        engine.upholdChallenge(pid);
+        assertEq(uint8(_status(pid)), uint8(IArkStateEngine.ProposalStatus.Rejected));
+        assertEq(engine.getState(subject).currentState, UNKNOWN);
+    }
+
+    /// N-06 (pass 2: the resolver challenged and then upheld its own challenge). v1: the resolver
+    /// is not a challenger.
+    function test_N06_resolverCannotChallenge() public {
+        bytes32 pid = _proposeWithTwo(OFFLINE);
+        vm.prank(resolver);
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.UnauthorizedChallenger.selector, resolver));
+        engine.challenge(pid, REASON);
+    }
+
+    /// N-09 (pass 2: `resolveChallenge(id, true)` meant "reject", the reverse of v0). v1: two
+    /// explicit functions; neither takes a boolean.
+    function test_N09_resolutionIsExplicit() public {
+        bytes32 pid = _proposeWithTwo(OFFLINE);
+        vm.prank(creator);
+        engine.challenge(pid, REASON);
+        vm.prank(resolver);
+        engine.dismissChallenge(pid);
+        assertEq(uint8(_status(pid)), uint8(IArkStateEngine.ProposalStatus.Pending));
+
+        vm.prank(signerC);
+        engine.challenge(pid, REASON);
+        vm.prank(resolver);
+        engine.upholdChallenge(pid);
+        assertEq(uint8(_status(pid)), uint8(IArkStateEngine.ProposalStatus.Rejected));
+
+        // The pass-1/v1-candidate boolean entry point is gone.
+        (bool ok,) = address(engine).call(abi.encodeWithSignature("resolveChallenge(bytes32,bool)", pid, false));
+        assertFalse(ok);
     }
 }

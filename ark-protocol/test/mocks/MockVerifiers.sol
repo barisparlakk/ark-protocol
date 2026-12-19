@@ -22,6 +22,19 @@ contract EvidenceCountVerifier is IArkVerifier {
     }
 }
 
+/// @notice Approves while `approve` is set; lets a test change its answer between propose and finalize.
+contract ToggleVerifier is IArkVerifier {
+    bool public approve = true;
+
+    function setApprove(bool approve_) external {
+        approve = approve_;
+    }
+
+    function verify(bytes32, bytes32, bytes32, bytes32, bytes32[] calldata) external view returns (bool) {
+        return approve;
+    }
+}
+
 contract RejectVerifier is IArkVerifier {
     function verify(bytes32, bytes32, bytes32, bytes32, bytes32[] calldata) external pure returns (bool) {
         return false;
