@@ -17,7 +17,8 @@
       "type": "string"
     },
     "manifestVersion": {
-      "const": 1
+      "const": 2,
+      "description": "2: ABI v1 (two-step registry and hub ownership, demo section). 1 was the pre-v1 format."
     },
     "status": {
       "enum": [
@@ -42,13 +43,18 @@
       "type": "object",
       "required": [
         "registry",
-        "hub"
+        "hub",
+        "pendingOwner"
       ],
+      "description": "Owners right after deployment. Hub and registry always share one owner. pendingOwner is the ARK_OWNER a two-step transfer was started to on both contracts (zero address if none); it becomes owner only after it calls acceptOwnership() on each.",
       "properties": {
         "registry": {
           "$ref": "#/$defs/address"
         },
         "hub": {
+          "$ref": "#/$defs/address"
+        },
+        "pendingOwner": {
           "$ref": "#/$defs/address"
         }
       },
@@ -146,6 +152,9 @@
       "type": "string",
       "format": "date-time",
       "description": "UTC time the manifest was finalized."
+    },
+    "demo": {
+      "$ref": "#/$defs/demo"
     }
   },
   "additionalProperties": false,
@@ -185,6 +194,11 @@
         {
           "required": [
             "timestamp"
+          ]
+        },
+        {
+          "required": [
+            "demo"
           ]
         }
       ]
@@ -326,6 +340,218 @@
         "hasImmutables",
         "deployTx"
       ]
+    },
+    "uint": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "demo": {
+      "type": "object",
+      "description": "API health demo registered by SetupDemo.s.sol and merged by finalize-manifest.sh --demo after on-chain read-back.",
+      "required": [
+        "subjectId",
+        "subjectSalt",
+        "subjectSaltPreimage",
+        "creator",
+        "resolver",
+        "metadataHash",
+        "subjectCreatedAt",
+        "subjectActive",
+        "schema",
+        "policy",
+        "sources",
+        "txs"
+      ],
+      "properties": {
+        "subjectId": {
+          "$ref": "#/$defs/bytes32",
+          "description": "Returned by createSubject: keccak256(abi.encode(chainid, registry, creator, subjectSalt))."
+        },
+        "subjectSalt": {
+          "$ref": "#/$defs/bytes32"
+        },
+        "subjectSaltPreimage": {
+          "type": "string",
+          "description": "subjectSalt = keccak256 of this string."
+        },
+        "creator": {
+          "$ref": "#/$defs/address"
+        },
+        "resolver": {
+          "$ref": "#/$defs/address",
+          "description": "Policy resolver; resolves challenges within resolutionTimeout."
+        },
+        "metadataHash": {
+          "$ref": "#/$defs/bytes32"
+        },
+        "subjectCreatedAt": {
+          "$ref": "#/$defs/uint"
+        },
+        "subjectActive": {
+          "type": "boolean"
+        },
+        "schema": {
+          "type": "object",
+          "required": [
+            "schemaId",
+            "name",
+            "initialState",
+            "states"
+          ],
+          "properties": {
+            "schemaId": {
+              "$ref": "#/$defs/bytes32"
+            },
+            "name": {
+              "type": "string"
+            },
+            "initialState": {
+              "type": "string"
+            },
+            "states": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          },
+          "additionalProperties": false
+        },
+        "policy": {
+          "type": "object",
+          "required": [
+            "policyId",
+            "name",
+            "familyId",
+            "version",
+            "previousPolicyId",
+            "minParticipants",
+            "minAgreeing",
+            "minAgreementBps",
+            "evidenceTTL",
+            "challengePeriod",
+            "resolutionTimeout",
+            "verifier",
+            "resolver"
+          ],
+          "properties": {
+            "policyId": {
+              "$ref": "#/$defs/bytes32"
+            },
+            "name": {
+              "type": "string"
+            },
+            "familyId": {
+              "$ref": "#/$defs/bytes32"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "previousPolicyId": {
+              "$ref": "#/$defs/bytes32"
+            },
+            "minParticipants": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16
+            },
+            "minAgreeing": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16
+            },
+            "minAgreementBps": {
+              "type": "integer",
+              "exclusiveMinimum": 5000,
+              "maximum": 10000
+            },
+            "evidenceTTL": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2592000
+            },
+            "challengePeriod": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2592000
+            },
+            "resolutionTimeout": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2592000
+            },
+            "verifier": {
+              "$ref": "#/$defs/address",
+              "description": "Zero address: no external verifier."
+            },
+            "resolver": {
+              "$ref": "#/$defs/address"
+            }
+          },
+          "additionalProperties": false
+        },
+        "sources": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 16,
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "sourceId",
+              "signer",
+              "active",
+              "activeSince"
+            ],
+            "properties": {
+              "sourceId": {
+                "$ref": "#/$defs/bytes32",
+                "description": "keccak256 of the source name (the key)."
+              },
+              "signer": {
+                "$ref": "#/$defs/address"
+              },
+              "active": {
+                "type": "boolean"
+              },
+              "activeSince": {
+                "$ref": "#/$defs/uint",
+                "description": "Evidence observed at or before this time is not counted."
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "txs": {
+          "type": "object",
+          "required": [
+            "registerSchema",
+            "registerPolicy",
+            "createSubject",
+            "configureSource"
+          ],
+          "properties": {
+            "registerSchema": {
+              "$ref": "#/$defs/tx"
+            },
+            "registerPolicy": {
+              "$ref": "#/$defs/tx"
+            },
+            "createSubject": {
+              "$ref": "#/$defs/tx"
+            },
+            "configureSource": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/tx"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
     }
   }
 }
