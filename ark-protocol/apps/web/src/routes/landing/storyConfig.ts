@@ -39,8 +39,8 @@ export const STORY_STEPS: readonly StoryStepConfig[] = [
     id: 'politika',
     tStart: 5.0,
     tEnd: 6.2,
-    wide: { pos: [0, 2.2, 7.0], look: [0, 0.9, 0] },
-    narrow: { pos: [0, 2.6, 9.4], look: [0, 0.9, 0] },
+    wide: { pos: [0, 2.6, 8.0], look: [0, 1.6, 0] },
+    narrow: { pos: [0, 3.0, 10.4], look: [0, 1.6, 0] },
   },
   {
     step: 4,
