@@ -1,92 +1,68 @@
-# ARK Protocol v0.1 — Foundry Starter
+# ARK Protocol
 
 **Evidence becomes state.**
 
-ARK Protocol is a programmable, evidence-based state protocol for applications that need shared, verifiable state transitions. It is designed as general infrastructure; API health monitoring is the first demo use case, not the protocol's limit.
+ARK is an evidence-based state protocol on Monad. Independent sources sign what they observe (EIP-712), a policy weighs their reports by quorum, a proposed state change opens a challenge window, and when the window closes the new state is final on-chain with a version number any contract can read in one call. No token, no single oracle.
 
-## Architecture decisions
+API health monitoring ("is `production-api` up or down?") is the first demo use case, not the protocol's limit.
 
-- Chain: Monad Testnet
-- Verification: hybrid (native EIP-712/source quorum + optional allowlisted external verifier)
-- Evidence: hybrid (on-chain commitments and metadata; off-chain raw payloads)
-- No token in the MVP
+- Live site: https://ark-protocol.vercel.app
+- Network: Monad Testnet (chain id 10143)
 
-## Contracts
+## Deployed on Monad Testnet
 
-- `ArkHub.sol`: protocol module directory
-- `ArkRegistry.sol`: schemas, policies, subjects, authorized sources
-- `ArkEvidence.sol`: EIP-712 signed evidence commitments
-- `ArkStateEngine.sol`: proposal, challenge, resolver decision, finalization
+| Contract | Address |
+|---|---|
+| ArkHub | [`0xa852f00304C995Fe2C9a18Ce872FeAD8b9D1E9eB`](https://testnet.monadvision.com/address/0xa852f00304C995Fe2C9a18Ce872FeAD8b9D1E9eB) |
+| ArkRegistry | [`0x44a270143B64936A5cd14624E0F3aE03cFc2d341`](https://testnet.monadvision.com/address/0x44a270143B64936A5cd14624E0F3aE03cFc2d341) |
+| ArkEvidence | [`0xD2e8cc58ea45AF00966f814E8c8357695B246c7d`](https://testnet.monadvision.com/address/0xD2e8cc58ea45AF00966f814E8c8357695B246c7d) |
+| ArkStateEngine | [`0x003fE8c8Ae2db8b51ABa00C392B6D120a9616bdC`](https://testnet.monadvision.com/address/0x003fE8c8Ae2db8b51ABa00C392B6D120a9616bdC) |
 
-## Prerequisites
+The demo schema, policy and the `production-api` subject (three monitor signers, a separate resolver) are registered on these contracts. The deployed bytecode is the frozen ABI v1 build; the pass-3 security fixes on this branch (same ABI) are not redeployed yet.
 
-- Foundry
-- Node.js (for SDK/frontend work)
-- Monad Testnet RPC URL
-- Testnet MON for deployment transactions
+## How it works
 
-## Setup and validation
+1. **Evidence.** Each source signs `Evidence(subjectId, sourceId, evidenceHash, outcome, observedAt, validUntil, nonce)` with EIP-712 (domain `ARK Protocol`, version `1`, verifying contract `ArkEvidence`). Anyone can relay the signature; the contract checks the signer is an authorized source for the subject.
+2. **Policy.** `ArkStateEngine.proposeTransition` aggregates the latest live evidence of every active source (dissenting reports included) against the policy: minimum participants, minimum agreeing sources, agreement ratio and participation share. A proposal without quorum reverts.
+3. **Challenge.** A proposal opens a challenge window. The subject creator or an active source can challenge; a resolver set in the policy (who can never challenge) upholds or dismisses within a bounded time, so a subject cannot be frozen forever.
+4. **Finalize.** After the window, `finalize` re-checks the evidence and writes the new state with an incremented version. Consumers read it via `ArkStateEngine.getState`.
+
+## Repository layout
+
+| Path | What |
+|---|---|
+| `src/` | Solidity contracts (`ArkHub`, `ArkRegistry`, `ArkEvidence`, `ArkStateEngine`) |
+| `test/` | Foundry unit tests (134 passing) |
+| `security/` | Three internal review passes and PoC / regression suites |
+| `abi/` | Frozen ABI v1 JSON exports |
+| `sdk/` | `@ark-protocol/sdk` (TypeScript, viem): reads, writes, EIP-712 signing, error decoding, log-only timeline |
+| `examples/` | End-to-end API health example on a local Anvil node |
+| `script/` | Foundry deploy and demo scripts |
+| `apps/web/` | Landing site (Vite, React, three.js), Turkish UI |
+| `docs/` | Interfaces, storage layout, threat model, deployment |
+
+## Run it
+
+Requirements: Foundry, Node.js 20+, pnpm.
 
 ```bash
+# contracts
 forge build
-forge test -vvv
+forge test --summary
+
+# SDK + local end-to-end demo (starts and stops its own Anvil)
+pnpm install
+pnpm -r test
+pnpm --filter examples start
+
+# website
+cd apps/web && npm install && npm run dev
 ```
 
-The included tests use a minimal local `Vm` interface and do not require `forge-std`.
+## Status and limits
 
-## Environment
-
-```bash
-export MONAD_TESTNET_RPC_URL="https://your-monad-testnet-rpc"
-export PRIVATE_KEY="your-deployer-private-key"
-```
-
-Never commit private keys or `.env` files.
-
-## EIP-712 signing
-
-The evidence struct is:
-
-```text
-Evidence(
-  bytes32 subjectId,
-  bytes32 sourceId,
-  bytes32 evidenceHash,
-  bytes32 outcome,
-  uint64 observedAt,
-  uint64 validUntil,
-  uint256 nonce
-)
-```
-
-The signing domain is:
-- name: `ARK Protocol`
-- version: `1`
-- chainId: current chain
-- verifyingContract: deployed `ArkEvidence` address
-
-## Deployment order
-
-1. Deploy `ArkRegistry`.
-2. Deploy `ArkEvidence(registry)`.
-3. Deploy `ArkStateEngine(registry, evidence)`.
-4. Deploy `ArkHub(owner)`.
-5. Call `ArkHub.setModules(registry, evidence, stateEngine)`.
-6. Register schema and immutable policy.
-7. Create a subject and configure authorized source signers.
-
-## Current MVP limitations
-
-1. This is an implementation scaffold, not an audited production protocol.
-2. Schema and policy registration are owner-controlled in v0.1.
-3. A subject currently uses a single policy ID. Policy updates require a new immutable policy and an explicit subject migration flow.
-4. The resolver is a trusted address configured per policy; decentralized arbitration and timeout/fallback are future work.
-5. Raw evidence payload availability is off-chain; operators must use durable storage and publish the content hash.
-6. The challenge flow records a challenge reason and resolver decision; on-chain counter-evidence aggregation is not implemented yet.
-7. Evidence quorum is calculated over the submitted evidence set; all submitted source IDs must be unique.
-8. External verifier contracts must be allowlisted operationally and audited independently.
-9. Add fuzzing, invariant tests, static analysis, gas benchmarks, and independent security review before mainnet use.
-
-## Next implementation handoff
-
-See [`T3_CODE_DELEGATION.md`](./T3_CODE_DELEGATION.md) for the Opus worker task breakdown, ownership boundaries, dependencies, and acceptance criteria.
+- Testnet only, not audited. The security reviews in `security/` are internal.
+- Monitor reports in the demo are simulated; signature verification, proposal and finalization are real contract calls.
+- Raw evidence payloads live off-chain; only their hash is committed.
+- Schema and policy registration are owner-controlled in v1.
+- Never commit private keys or `.env` files.
