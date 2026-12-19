@@ -23,7 +23,7 @@ contract ArkProtocolTest is ArkTestBase {
         vm.prank(creator);
         engine.challenge(proposalId, keccak256("counter-evidence"));
         vm.prank(resolver);
-        engine.resolveChallenge(proposalId, true);
+        engine.upholdChallenge(proposalId);
         assertEq(uint8(_status(proposalId)), uint8(IArkStateEngine.ProposalStatus.Rejected));
     }
 

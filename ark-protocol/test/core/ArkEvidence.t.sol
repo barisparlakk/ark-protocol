@@ -109,7 +109,6 @@ contract ArkEvidenceTest is ArkTestBase {
         assertEq(r.validUntil, validUntil);
         assertEq(r.nonce, 0);
         assertTrue(r.exists);
-        assertEq(evidence.nonces(signerA), 1);
         assertEq(evidence.latestEvidenceId(subject, SOURCE_A), id);
         (bytes32 latestId, IArkEvidence.EvidenceRecord memory latest) = evidence.getLatestEvidence(subject, SOURCE_A);
         assertEq(latestId, id);
@@ -123,43 +122,97 @@ contract ArkEvidenceTest is ArkTestBase {
 
     // ----------------------------------------------------------------- replay
 
-    function test_replay_sameSignatureRejected() public {
+    /// Replaying the latest landed item is a no-op: same id back, no new record, no event.
+    function test_replay_landedSignatureIsNoOp() public {
         uint64 t = _now();
         bytes32 h = keccak256("p");
         bytes memory sig = _signEvidence(keyA, subject, SOURCE_A, h, OFFLINE, t, t + 60, 0);
-        evidence.submitEvidence(subject, SOURCE_A, h, OFFLINE, t, t + 60, 0, sig);
+        bytes32 id = evidence.submitEvidence(subject, SOURCE_A, h, OFFLINE, t, t + 60, 0, sig);
 
-        vm.expectRevert(abi.encodeWithSelector(IArkEvidence.StaleObservation.selector, t, t));
-        evidence.submitEvidence(subject, SOURCE_A, h, OFFLINE, t, t + 60, 0, sig);
-
-        // The nonce was consumed as well.
-        assertEq(evidence.nonces(signerA), 1);
+        _skip(1);
+        vm.recordLogs();
+        vm.prank(stranger);
+        assertEq(evidence.submitEvidence(subject, SOURCE_A, h, OFFLINE, t, t + 60, 0, sig), id);
+        assertEq(vm.getRecordedLogs().length, 0);
+        assertEq(evidence.latestEvidenceId(subject, SOURCE_A), id);
     }
 
-    function test_replay_sameNonceDifferentPayloadRejected() public {
+    /// Replaying a superseded item cannot roll the source back: the latest pointer stays on the
+    /// newer observation.
+    function test_replay_supersededSignatureCannotRollBack() public {
+        uint64 t1 = _now();
+        bytes memory sig1 = _signEvidence(keyA, subject, SOURCE_A, keccak256("p1"), OFFLINE, t1, t1 + 60, 0);
+        bytes32 id1 = evidence.submitEvidence(subject, SOURCE_A, keccak256("p1"), OFFLINE, t1, t1 + 60, 0, sig1);
+        _skip(1);
+        bytes32 id2 = _submit(keyA, SOURCE_A, HEALTHY);
+
+        vm.recordLogs();
+        assertEq(evidence.submitEvidence(subject, SOURCE_A, keccak256("p1"), OFFLINE, t1, t1 + 60, 0, sig1), id1);
+        assertEq(vm.getRecordedLogs().length, 0);
+        assertEq(evidence.latestEvidenceId(subject, SOURCE_A), id2);
+        assertEq(evidence.getEvidence(id2).outcome, HEALTHY);
+    }
+
+    /// An older signature that never landed cannot land after a newer observation: the signed
+    /// item is new, but it is not newer than the source's latest.
+    function test_replay_olderUnlandedSignatureRejected() public {
+        uint64 t1 = _now();
+        bytes memory old = _signEvidence(keyA, subject, SOURCE_A, keccak256("old"), OFFLINE, t1, t1 + 60, 7);
+        _skip(1);
+        bytes32 latest = _submit(keyA, SOURCE_A, HEALTHY);
+        uint64 latestAt = evidence.getEvidence(latest).observedAt;
+
+        vm.expectRevert(abi.encodeWithSelector(IArkEvidence.StaleObservation.selector, t1, latestAt));
+        evidence.submitEvidence(subject, SOURCE_A, keccak256("old"), OFFLINE, t1, t1 + 60, 7, old);
+
+        // Re-signing the same observation time with another nonce does not get around it either.
+        bytes memory same =
+            _signEvidence(keyA, subject, SOURCE_A, keccak256("same"), OFFLINE, latestAt, latestAt + 60, 8);
+        vm.expectRevert(abi.encodeWithSelector(IArkEvidence.StaleObservation.selector, latestAt, latestAt));
+        evidence.submitEvidence(subject, SOURCE_A, keccak256("same"), OFFLINE, latestAt, latestAt + 60, 8, same);
+    }
+
+    /// The nonce is signer-chosen and unordered: values may repeat or go backwards across
+    /// observations. It must fit in the stored uint64.
+    function test_nonce_unorderedAndBounded() public {
         uint64 t = _now();
-        evidence.submitEvidence(
-            subject,
-            SOURCE_A,
-            keccak256("p1"),
-            OFFLINE,
-            t,
-            t + 60,
-            0,
-            _signEvidence(keyA, subject, SOURCE_A, keccak256("p1"), OFFLINE, t, t + 60, 0)
-        );
+        bytes memory sig = _signEvidence(keyA, subject, SOURCE_A, keccak256("p1"), OFFLINE, t, t + 60, 5);
+        evidence.submitEvidence(subject, SOURCE_A, keccak256("p1"), OFFLINE, t, t + 60, 5, sig);
+
+        _skip(1);
+        t = _now();
+        sig = _signEvidence(keyA, subject, SOURCE_A, keccak256("p2"), OFFLINE, t, t + 60, 5); // repeated
+        evidence.submitEvidence(subject, SOURCE_A, keccak256("p2"), OFFLINE, t, t + 60, 5, sig);
+
+        _skip(1);
+        t = _now();
+        uint256 maxNonce = type(uint64).max;
+        sig = _signEvidence(keyA, subject, SOURCE_A, keccak256("p3"), OFFLINE, t, t + 60, maxNonce);
+        bytes32 id = evidence.submitEvidence(subject, SOURCE_A, keccak256("p3"), OFFLINE, t, t + 60, maxNonce, sig);
+        assertEq(evidence.getEvidence(id).nonce, type(uint64).max);
+
+        _skip(1);
+        t = _now();
+        uint256 tooBig = maxNonce + 1;
+        sig = _signEvidence(keyA, subject, SOURCE_A, keccak256("p4"), OFFLINE, t, t + 60, tooBig);
+        vm.expectRevert(abi.encodeWithSelector(IArkEvidence.NonceOutOfRange.selector, tooBig));
+        evidence.submitEvidence(subject, SOURCE_A, keccak256("p4"), OFFLINE, t, t + 60, tooBig, sig);
+    }
+
+    /// An item that can never land (here: it expired before anyone relayed it) does not block the
+    /// signer's later items, on this subject or any other.
+    function test_unlandableItemDoesNotStallLaterItems() public {
+        uint64 t1 = _now();
+        bytes memory stuck = _signEvidence(keyA, subject, SOURCE_A, keccak256("stuck"), OFFLINE, t1, t1 + 5, 0);
         _skip(1);
         uint64 t2 = _now();
-        bytes memory sig = _signEvidence(keyA, subject, SOURCE_A, keccak256("p2"), HEALTHY, t2, t2 + 60, 0);
-        vm.expectRevert(abi.encodeWithSelector(IArkEvidence.InvalidNonce.selector, signerA, 1, 0));
-        evidence.submitEvidence(subject, SOURCE_A, keccak256("p2"), HEALTHY, t2, t2 + 60, 0, sig);
-    }
+        bytes memory later = _signEvidence(keyA, subject, SOURCE_A, keccak256("later"), OFFLINE, t2, t2 + 60, 1);
 
-    function test_replay_futureNonceRejected() public {
-        uint64 t = _now();
-        bytes memory sig = _signEvidence(keyA, subject, SOURCE_A, keccak256("p"), OFFLINE, t, t + 60, 5);
-        vm.expectRevert(abi.encodeWithSelector(IArkEvidence.InvalidNonce.selector, signerA, 0, 5));
-        evidence.submitEvidence(subject, SOURCE_A, keccak256("p"), OFFLINE, t, t + 60, 5, sig);
+        _skip(10);
+        vm.expectRevert(abi.encodeWithSelector(IArkEvidence.InvalidObservationWindow.selector, t1, t1 + 5));
+        evidence.submitEvidence(subject, SOURCE_A, keccak256("stuck"), OFFLINE, t1, t1 + 5, 0, stuck);
+        bytes32 id = evidence.submitEvidence(subject, SOURCE_A, keccak256("later"), OFFLINE, t2, t2 + 60, 1, later);
+        assertEq(evidence.latestEvidenceId(subject, SOURCE_A), id);
     }
 
     /// A signature for subject 1 cannot be replayed against subject 2, even when the same signer

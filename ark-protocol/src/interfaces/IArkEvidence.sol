@@ -9,8 +9,9 @@ import {IArkRegistry} from "./IArkRegistry.sol";
 interface IArkEvidence {
     /// @notice On-chain evidence commitment.
     /// @dev `evidenceId = keccak256(abi.encode(digest, signer))` where `digest` is the EIP-712 digest.
-    ///      Field order is chosen for storage packing (6 slots). `nonce` is the signer's sequential
-    ///      nonce; it is stored as uint64 because it only ever increments by one per submission.
+    ///      Field order is chosen for storage packing (6 slots). `nonce` is the signer-chosen value
+    ///      from the signed struct; it has no on-chain ordering and must fit in uint64
+    ///      (`NonceOutOfRange` otherwise).
     struct EvidenceRecord {
         bytes32 subjectId;
         bytes32 sourceId;
@@ -47,12 +48,10 @@ interface IArkEvidence {
     error InvalidSignatureV(uint8 v);
     error InvalidSigner();
     error UnauthorizedSource(bytes32 sourceId, address signer);
-    error InvalidNonce(address signer, uint256 expected, uint256 provided);
-    error DuplicateEvidence(bytes32 evidenceId);
+    error NonceOutOfRange(uint256 nonce);
 
     function EVIDENCE_TYPEHASH() external view returns (bytes32);
     function registry() external view returns (IArkRegistry);
-    function nonces(address signer) external view returns (uint256);
     function domainSeparator() external view returns (bytes32);
     function eip712Domain()
         external
@@ -76,6 +75,9 @@ interface IArkEvidence {
         uint256 nonce
     ) external view returns (bytes32 digest);
 
+    /// @notice Records signed evidence and returns its id. Relaying an item whose `evidenceId` is
+    ///         already recorded returns that id without state change or event, as long as the
+    ///         item still passes the subject, outcome and observation-window checks.
     function submitEvidence(
         bytes32 subjectId,
         bytes32 sourceId,

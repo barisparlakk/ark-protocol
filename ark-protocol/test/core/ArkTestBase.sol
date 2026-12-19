@@ -11,7 +11,7 @@ import {IArkStateEngine} from "../../src/interfaces/IArkStateEngine.sol";
 
 /// @notice Shared fixture: API-health schema, one subject with three monitors (A, B, C).
 /// Default policy: minParticipants 2, minAgreeing 2, minAgreementBps 6000, TTL 120s,
-/// challenge 30s, resolution timeout 60s, no verifier.
+/// challenge 60s, resolution timeout 60s, no verifier.
 abstract contract ArkTestBase is Test {
     ArkRegistry internal registry;
     ArkEvidence internal evidence;
@@ -42,12 +42,15 @@ abstract contract ArkTestBase is Test {
     bytes32 internal constant SOURCE_C = keccak256("monitor-c");
 
     uint32 internal constant TTL = 120;
-    uint32 internal constant CHALLENGE = 30;
+    uint32 internal constant CHALLENGE = 60;
     uint32 internal constant RESOLUTION = 60;
     uint64 internal constant VALIDITY = 90;
     uint256 internal constant T0 = 1_000;
 
     bytes32 internal subject;
+    /// @dev Signer-chosen nonce for `_submitFor`. The evidence module does not order nonces; the
+    ///      fixture just makes every payload distinct.
+    uint256 internal nextNonce;
 
     function setUp() public virtual {
         vm.warp(T0);
@@ -93,6 +96,7 @@ abstract contract ArkTestBase is Test {
             minParticipants: minParticipants,
             minAgreeing: minAgreeing,
             minAgreementBps: bps,
+            minParticipationBps: 0,
             evidenceTTL: TTL,
             challengePeriod: CHALLENGE,
             resolutionTimeout: RESOLUTION,
@@ -144,7 +148,7 @@ abstract contract ArkTestBase is Test {
     {
         uint64 observedAt = _now();
         uint64 validUntil = observedAt + VALIDITY;
-        uint256 nonce = evidence.nonces(vm.addr(key));
+        uint256 nonce = nextNonce++;
         bytes32 evidenceHash = keccak256(abi.encode("report", sourceId, observedAt, nonce));
         bytes memory sig = _signEvidence(key, subjectId, sourceId, evidenceHash, outcome, observedAt, validUntil, nonce);
         id = evidence.submitEvidence(subjectId, sourceId, evidenceHash, outcome, observedAt, validUntil, nonce, sig);

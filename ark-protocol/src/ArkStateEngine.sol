@@ -7,24 +7,36 @@ import {IArkStateEngine} from "./interfaces/IArkStateEngine.sol";
 import {IArkVerifier} from "./interfaces/IArkVerifier.sol";
 
 /// @title ArkStateEngine
-/// @notice Evidence -> Policy -> State Transition, with a single-challenge window and a
-///         resolver timeout.
-/// @dev Aggregation rule (no proposer choice of evidence):
+/// @notice Evidence -> Policy -> State Transition, with a stakeholder challenge window, a
+///         resolver timeout and a re-check of the evidence at finalization.
+/// @dev Aggregation rule (no proposer choice of evidence), applied at propose AND at finalize:
 ///      For every active source of the subject, the engine reads that source's latest evidence and
 ///      counts it if it is (a) signed by the source's current signer, (b) observed strictly after
 ///      both the last finalized transition and the source's `activeSince`, (c) still valid
 ///      (`validUntil >= now`) and (d) within the current policy TTL. Counted evidence is the
 ///      participant set; evidence whose outcome equals the target state is the agreeing set.
-///      A proposal needs participants >= minParticipants, agreeing >= minAgreeing and
-///      agreeing * 10_000 >= participants * minAgreementBps (bps > 5000, so at most one target
-///      state can pass at a time). The loop is bounded by MAX_SOURCES_PER_SUBJECT (16).
+///      The set passes iff participants >= minParticipants,
+///      participants * 10_000 >= activeSources * minParticipationBps (0 disables),
+///      agreeing >= minAgreeing and agreeing * 10_000 >= participants * minAgreementBps
+///      (bps > 5000, so at most one target state can pass at a time). The loop is bounded by
+///      MAX_SOURCES_PER_SUBJECT (16).
 ///
-///      Lifecycle: Pending --(challenge, once, before challengeDeadline)--> Challenged
-///      Challenged --(resolver, before challengedAt + resolutionTimeout)--> Rejected | Pending
+///      `finalize` re-runs the rule over the evidence on record at that moment, so dissent reported
+///      during the challenge window, expired evidence and revoked sources are taken into account
+///      without a challenge. If the finalize-time evidence root differs from the proposal's, the
+///      policy verifier (if any) is called again on the finalize-time set.
+///
+///      Lifecycle (D = proposedAt + challengePeriod, the original challenge deadline):
+///      Pending --(challenge by a stakeholder, once per stakeholder, now < D)--> Challenged
+///      Challenged --(uphold, resolver, now <= challengedAt + resolutionTimeout)--> Rejected
+///      Challenged --(dismiss, resolver, same window)--> Pending,
+///                     challengeDeadline = max(challengeDeadline, now)
 ///      Challenged --(anyone, after resolutionTimeout)--> Expired(ResolverTimeout)
-///      Pending --(anyone, challengeDeadline <= now <= expiresAt)--> Finalized
+///      Pending --(anyone, challengeDeadline <= now <= expiresAt, evidence still passes)--> Finalized
 ///      Pending --(anyone, now > expiresAt)--> Expired(FinalizationWindowElapsed)
 ///      Pending|Challenged --(anyone, version or policy moved)--> Expired(Superseded)
+///      No challenge is accepted at or after D, so finalization is delayed by at most
+///      challengePeriod + resolutionTimeout after proposing.
 contract ArkStateEngine is IArkStateEngine {
     /// @notice Gas forwarded to an external verifier.
     uint256 public constant VERIFIER_GAS_LIMIT = 150_000;
@@ -37,6 +49,8 @@ contract ArkStateEngine is IArkStateEngine {
 
     mapping(bytes32 subjectId => StateRecord) private _states;
     mapping(bytes32 proposalId => Proposal) private _proposals;
+    /// @dev Stakeholders that already challenged a proposal; each may challenge it once.
+    mapping(bytes32 proposalId => mapping(address challenger => bool)) private _challengers;
 
     constructor(address registry_, address evidence_) {
         if (registry_ == address(0) || evidence_ == address(0)) revert InvalidModule();
@@ -71,17 +85,8 @@ contract ArkStateEngine is IArkStateEngine {
         }
 
         IArkRegistry.Policy memory policy = registry.getPolicy(subject.policyId);
-        (bytes32[] memory evidenceIds, uint256 agreeing) =
-            _collectEvidence(subjectId, toState, state.lastTransitionAt, policy.evidenceTTL);
+        (bytes32[] memory evidenceIds, uint256 agreeing) = _aggregate(subjectId, toState, state.lastTransitionAt, policy);
         uint256 participants = evidenceIds.length;
-
-        if (participants < policy.minParticipants) {
-            revert InsufficientParticipation(participants, policy.minParticipants);
-        }
-        if (agreeing < policy.minAgreeing) revert InsufficientQuorum(agreeing, policy.minAgreeing);
-        if (agreeing * 10_000 < participants * policy.minAgreementBps) {
-            revert InsufficientAgreement(agreeing, participants, policy.minAgreementBps);
-        }
 
         bytes32 evidenceRoot = keccak256(abi.encode(evidenceIds));
         uint64 subjectVersion = state.version;
@@ -130,58 +135,67 @@ contract ArkStateEngine is IArkStateEngine {
 
     // ------------------------------------------------------------- challenge
 
-    /// @notice Challenges a pending proposal. One challenge per proposal, only before the
-    ///         challenge deadline, only by a subject stakeholder: the subject creator, the policy
-    ///         resolver, or the signer of an active source of the subject.
+    /// @notice Challenges a pending proposal. Allowed only before the original challenge deadline
+    ///         (`proposedAt + challengePeriod`), only by a subject stakeholder (the subject creator
+    ///         or the signer of an active source of the subject), and once per stakeholder per
+    ///         proposal. The policy resolver may never challenge, even if it is also a stakeholder:
+    ///         accuser and judge must differ.
     function challenge(bytes32 proposalId, bytes32 reasonHash) external {
         if (reasonHash == bytes32(0)) revert InvalidReasonHash();
         Proposal storage proposal = _proposals[proposalId];
         if (proposal.status != ProposalStatus.Pending) revert InvalidProposalStatus(proposalId, proposal.status);
-        if (proposal.challengedAt != 0) revert AlreadyChallenged(proposalId);
+        IArkRegistry.Policy memory policy = registry.getPolicy(proposal.policyId);
+        uint64 originalDeadline = proposal.proposedAt + policy.challengePeriod;
         // forge-lint: disable-next-line(block-timestamp)
-        if (block.timestamp >= proposal.challengeDeadline) revert ChallengeWindowClosed(proposal.challengeDeadline);
+        if (block.timestamp >= originalDeadline) revert ChallengeWindowClosed(originalDeadline);
 
         bytes32 subjectId = proposal.subjectId;
-        IArkRegistry.Policy memory policy = registry.getPolicy(proposal.policyId);
         if (
-            msg.sender != policy.resolver && msg.sender != registry.getSubject(subjectId).creator
-                && registry.sourceOfSigner(subjectId, msg.sender) == bytes32(0)
+            msg.sender == policy.resolver
+                || (msg.sender != registry.getSubject(subjectId).creator
+                    && registry.sourceOfSigner(subjectId, msg.sender) == bytes32(0))
         ) revert UnauthorizedChallenger(msg.sender);
+        if (_challengers[proposalId][msg.sender]) revert AlreadyChallenged(proposalId);
 
         uint64 nowTs = _now();
+        _challengers[proposalId][msg.sender] = true;
         proposal.status = ProposalStatus.Challenged;
         proposal.challengedAt = nowTs;
         emit TransitionChallenged(proposalId, subjectId, msg.sender, reasonHash, nowTs + policy.resolutionTimeout);
     }
 
-    /// @notice Resolver decision on a challenged proposal.
-    /// @param challengeUpheld true: the challenge is valid and the proposal is Rejected.
-    ///        false: the challenge is dismissed; the proposal returns to Pending and can be
-    ///        finalized immediately (it cannot be challenged again).
-    function resolveChallenge(bytes32 proposalId, bool challengeUpheld) external {
-        Proposal storage proposal = _proposals[proposalId];
-        if (proposal.status != ProposalStatus.Challenged) revert InvalidProposalStatus(proposalId, proposal.status);
-        IArkRegistry.Policy memory policy = registry.getPolicy(proposal.policyId);
-        if (msg.sender != policy.resolver) revert UnauthorizedResolver(msg.sender);
-        uint64 resolveBy = proposal.challengedAt + policy.resolutionTimeout;
-        // forge-lint: disable-next-line(block-timestamp)
-        if (block.timestamp > resolveBy) revert ResolutionWindowClosed(resolveBy);
-
-        if (challengeUpheld) {
-            proposal.status = ProposalStatus.Rejected;
-        } else {
-            uint64 nowTs = _now();
-            proposal.status = ProposalStatus.Pending;
-            proposal.challengeDeadline = nowTs;
-            proposal.expiresAt = nowTs + policy.evidenceTTL;
-        }
+    /// @notice Resolver upholds the challenge: the proposal is Rejected (terminal).
+    function upholdChallenge(bytes32 proposalId) external {
+        (Proposal storage proposal,) = _resolvable(proposalId);
+        proposal.status = ProposalStatus.Rejected;
         emit ChallengeResolved(
-            proposalId, proposal.subjectId, msg.sender, challengeUpheld, proposal.challengeDeadline, proposal.expiresAt
+            proposalId, proposal.subjectId, msg.sender, true, proposal.challengeDeadline, proposal.expiresAt
         );
+    }
+
+    /// @notice Resolver dismisses the challenge: the proposal returns to Pending. The challenge
+    ///         window is never shortened: `challengeDeadline = max(challengeDeadline, now)` and
+    ///         `expiresAt = challengeDeadline + evidenceTTL`. Other stakeholders that have not
+    ///         challenged yet may still do so before the original deadline.
+    function dismissChallenge(bytes32 proposalId) external {
+        (Proposal storage proposal, uint32 evidenceTTL) = _resolvable(proposalId);
+        uint64 nowTs = _now();
+        uint64 challengeDeadline = proposal.challengeDeadline;
+        // forge-lint: disable-next-line(block-timestamp)
+        if (nowTs > challengeDeadline) challengeDeadline = nowTs;
+        uint64 expiresAt = challengeDeadline + evidenceTTL;
+        proposal.status = ProposalStatus.Pending;
+        proposal.challengeDeadline = challengeDeadline;
+        proposal.expiresAt = expiresAt;
+        emit ChallengeResolved(proposalId, proposal.subjectId, msg.sender, false, challengeDeadline, expiresAt);
     }
 
     // -------------------------------------------------------------- finalize
 
+    /// @notice Finalizes a pending proposal once its challenge window has passed. Re-applies the
+    ///         aggregation rule to the evidence on record now and reverts with the same threshold
+    ///         errors as `proposeTransition` if it no longer passes. If the evidence set changed
+    ///         since the proposal, the policy verifier is called again on the current set.
     function finalize(bytes32 proposalId) external {
         Proposal storage proposal = _proposals[proposalId];
         if (proposal.status != ProposalStatus.Pending) revert InvalidProposalStatus(proposalId, proposal.status);
@@ -196,15 +210,37 @@ contract ArkStateEngine is IArkStateEngine {
         StateRecord storage state = _states[subjectId];
         if (_isSuperseded(proposal, state, subject.policyId)) revert StaleProposal(proposalId);
 
+        bytes32 fromState = proposal.fromState;
+        bytes32 toState = proposal.toState;
+        IArkRegistry.Policy memory policy = registry.getPolicy(proposal.policyId);
+        (bytes32[] memory evidenceIds, uint256 agreeing) = _aggregate(subjectId, toState, state.lastTransitionAt, policy);
+        bytes32 evidenceRoot = keccak256(abi.encode(evidenceIds));
+        if (policy.verifier != address(0) && evidenceRoot != proposal.evidenceRoot) {
+            _callVerifier(policy.verifier, proposalId, subjectId, fromState, toState, evidenceIds);
+        }
+
         uint64 nowTs = _now();
         uint64 newVersion = state.version + 1;
-        state.currentState = proposal.toState;
+        state.currentState = toState;
         state.version = newVersion;
         state.lastTransitionAt = nowTs;
         state.lastTransitionId = proposalId;
         proposal.status = ProposalStatus.Finalized;
 
-        emit StateTransitioned(subjectId, proposalId, msg.sender, proposal.fromState, proposal.toState, newVersion);
+        emit StateTransitioned(
+            subjectId,
+            proposalId,
+            msg.sender,
+            fromState,
+            toState,
+            newVersion,
+            evidenceRoot,
+            evidenceIds,
+            // forge-lint: disable-next-line(unsafe-typecast)
+            uint8(agreeing), // <= participants
+            // forge-lint: disable-next-line(unsafe-typecast)
+            uint8(evidenceIds.length) // <= MAX_SOURCES_PER_SUBJECT (16)
+        );
     }
 
     // ---------------------------------------------------------------- expire
@@ -262,12 +298,47 @@ contract ArkStateEngine is IArkStateEngine {
         emit StateInitialized(subjectId, initial);
     }
 
-    /// @dev Reads the latest evidence of every active source and keeps the eligible ones.
+    /// @dev Collects the eligible evidence and enforces every policy threshold. Shared by propose
+    ///      and finalize so both apply exactly the same rule.
+    function _aggregate(bytes32 subjectId, bytes32 toState, uint64 lastTransitionAt, IArkRegistry.Policy memory policy)
+        private
+        view
+        returns (bytes32[] memory ids, uint256 agreeing)
+    {
+        uint256 activeSources;
+        (ids, agreeing, activeSources) = _collectEvidence(subjectId, toState, lastTransitionAt, policy.evidenceTTL);
+        uint256 participants = ids.length;
+        if (participants < policy.minParticipants) {
+            revert InsufficientParticipation(participants, policy.minParticipants);
+        }
+        if (participants * 10_000 < activeSources * policy.minParticipationBps) {
+            revert InsufficientParticipationShare(participants, activeSources, policy.minParticipationBps);
+        }
+        if (agreeing < policy.minAgreeing) revert InsufficientQuorum(agreeing, policy.minAgreeing);
+        if (agreeing * 10_000 < participants * policy.minAgreementBps) {
+            revert InsufficientAgreement(agreeing, participants, policy.minAgreementBps);
+        }
+    }
+
+    /// @dev Common checks of uphold/dismiss. Returns the challenged proposal and the policy TTL.
+    function _resolvable(bytes32 proposalId) private view returns (Proposal storage proposal, uint32 evidenceTTL) {
+        proposal = _proposals[proposalId];
+        if (proposal.status != ProposalStatus.Challenged) revert InvalidProposalStatus(proposalId, proposal.status);
+        IArkRegistry.Policy memory policy = registry.getPolicy(proposal.policyId);
+        if (msg.sender != policy.resolver) revert UnauthorizedResolver(msg.sender);
+        uint64 resolveBy = proposal.challengedAt + policy.resolutionTimeout;
+        // forge-lint: disable-next-line(block-timestamp)
+        if (block.timestamp > resolveBy) revert ResolutionWindowClosed(resolveBy);
+        evidenceTTL = policy.evidenceTTL;
+    }
+
+    /// @dev Reads the latest evidence of every active source and keeps the eligible ones. Also
+    ///      returns the number of active sources (the denominator of `minParticipationBps`).
     ///      Bounded by MAX_SOURCES_PER_SUBJECT.
     function _collectEvidence(bytes32 subjectId, bytes32 toState, uint64 lastTransitionAt, uint256 ttl)
         private
         view
-        returns (bytes32[] memory ids, uint256 agreeing)
+        returns (bytes32[] memory ids, uint256 agreeing, uint256 activeSources)
     {
         IArkRegistry.SourceInfo[] memory sources = registry.getSubjectSources(subjectId);
         uint256 sourceCount = sources.length;
@@ -278,6 +349,7 @@ contract ArkStateEngine is IArkStateEngine {
         for (uint256 i; i < sourceCount; ++i) {
             IArkRegistry.SourceInfo memory source = sources[i];
             if (!source.active) continue;
+            ++activeSources;
             // Bounded by MAX_SOURCES_PER_SUBJECT; the evidence module is a trusted immutable module.
             (
                 bytes32 evidenceId,

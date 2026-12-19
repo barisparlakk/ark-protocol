@@ -7,6 +7,7 @@ import {ArkEvidence} from "../../src/ArkEvidence.sol";
 import {ArkRegistry} from "../../src/ArkRegistry.sol";
 import {IArkRegistry} from "../../src/interfaces/IArkRegistry.sol";
 import {IArkStateEngine} from "../../src/interfaces/IArkStateEngine.sol";
+import {GasHungryApprover} from "../mocks/MockVerifiers.sol";
 
 contract ArkStateEngineTest is ArkTestBase {
     // ------------------------------------------------------------- lifecycle
@@ -60,7 +61,7 @@ contract ArkStateEngineTest is ArkTestBase {
 
         _warp(t + CHALLENGE);
         vm.expectEmit(address(engine));
-        emit IArkStateEngine.StateTransitioned(subject, id, stranger, UNKNOWN, OFFLINE, 1);
+        emit IArkStateEngine.StateTransitioned(subject, id, stranger, UNKNOWN, OFFLINE, 1, root, ids, 2, 2);
         vm.prank(stranger);
         engine.finalize(id);
 
@@ -400,6 +401,9 @@ contract ArkStateEngineTest is ArkTestBase {
         uint64 expiresAt = _proposal(id).expiresAt;
 
         _warp(expiresAt);
+        // The propose-time evidence lapsed long ago; fresh reports keep the proposal finalizable.
+        _submit(keyA, SOURCE_A, OFFLINE);
+        _submit(keyB, SOURCE_B, OFFLINE);
         vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.ProposalNotExpirable.selector, id));
         engine.expireProposal(id);
         uint256 snap = vm.snapshotState();
@@ -426,27 +430,187 @@ contract ArkStateEngineTest is ArkTestBase {
         engine.expireProposal(missing);
     }
 
-    /// Worst case: MAX_SOURCES_PER_SUBJECT (16) sources, all with fresh evidence.
-    function test_proposeTransition_maxSourcesGas() public {
-        _submit(keyA, SOURCE_A, OFFLINE);
-        _submit(keyB, SOURCE_B, OFFLINE);
-        _submit(keyC, SOURCE_C, OFFLINE);
+    /// Fills the default subject up to MAX_SOURCES_PER_SUBJECT (16) sources, all reporting `outcome`.
+    function _sixteenSources(bytes32 subjectId, bytes32 outcome) private {
+        _submitFor(subjectId, keyA, SOURCE_A, outcome);
+        _submitFor(subjectId, keyB, SOURCE_B, outcome);
+        _submitFor(subjectId, keyC, SOURCE_C, outcome);
         for (uint256 i = 3; i < 16; ++i) {
-            uint256 key = 0x1000 + i;
-            bytes32 sourceId = bytes32(i);
             vm.prank(creator);
-            registry.configureSource(subject, sourceId, vm.addr(key), true);
+            registry.configureSource(subjectId, bytes32(i), vm.addr(0x1000 + i), true);
         }
         _skip(1);
         for (uint256 i = 3; i < 16; ++i) {
-            _submit(0x1000 + i, bytes32(i), OFFLINE);
+            _submitFor(subjectId, 0x1000 + i, bytes32(i), outcome);
         }
+    }
+
+    /// Worst case: MAX_SOURCES_PER_SUBJECT (16) sources, all with fresh evidence.
+    function test_proposeTransition_maxSourcesGas() public {
+        _sixteenSources(subject, OFFLINE);
         uint256 before = gasleft();
         bytes32 id = engine.proposeTransition(subject, OFFLINE);
         uint256 used = before - gasleft();
         emit log_named_uint("proposeTransition gas (16 sources)", used);
         assertEq(_proposal(id).participants, 16);
         assertLt(used, 1_000_000);
+    }
+
+    /// Finalize re-aggregates the same 16 sources (unchanged evidence set, no verifier).
+    function test_finalize_maxSourcesGas() public {
+        _sixteenSources(subject, OFFLINE);
+        bytes32 id = engine.proposeTransition(subject, OFFLINE);
+        _skip(CHALLENGE);
+        uint256 before = gasleft();
+        engine.finalize(id);
+        uint256 used = before - gasleft();
+        emit log_named_uint("finalize gas (16 sources, same set)", used);
+        assertEq(engine.getState(subject).version, 1);
+        assertLt(used, 1_000_000);
+    }
+
+    /// Worst finalize path: 16 sources, the evidence set changed since the proposal, so the policy
+    /// verifier is called again with its full budget.
+    function test_finalize_maxSourcesGas_changedSetWithVerifier() public {
+        IArkRegistry.PolicyConfig memory c = _config(2, 2, 6_000);
+        c.verifier = address(new GasHungryApprover(140_000));
+        bytes32 s = _subjectWithPolicy(keccak256("P-GAS-V"), c, keccak256("gas-v"));
+        _sixteenSources(s, OFFLINE);
+        bytes32 id = engine.proposeTransition(s, OFFLINE);
+        _skip(CHALLENGE);
+        _submitFor(s, keyA, SOURCE_A, OFFLINE); // new evidence id: the root changes
+        uint256 before = gasleft();
+        engine.finalize(id);
+        uint256 used = before - gasleft();
+        emit log_named_uint("finalize gas (16 sources, changed set, verifier)", used);
+        assertEq(engine.getState(s).version, 1);
+        assertLt(used, 1_000_000);
+    }
+
+    // ------------------------------------------------- finalize re-check
+
+    /// Sources that flip during the challenge window block the proposal at finalize.
+    function test_finalize_rechecksAgreement() public {
+        bytes32 id = _proposeWithTwo(OFFLINE);
+        _skip(1);
+        _submit(keyB, SOURCE_B, HEALTHY);
+        _warp(_proposal(id).challengeDeadline);
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.InsufficientQuorum.selector, 1, 2));
+        engine.finalize(id);
+
+        // Dissent that lowers the share below minAgreementBps also blocks it.
+        bytes32 strict = _subjectWithPolicy(keccak256("P7000"), _config(2, 2, 7_000), keccak256("s-7000"));
+        _submitFor(strict, keyA, SOURCE_A, OFFLINE);
+        _submitFor(strict, keyB, SOURCE_B, OFFLINE);
+        bytes32 sid = engine.proposeTransition(strict, OFFLINE);
+        _skip(1);
+        _submitFor(strict, keyC, SOURCE_C, HEALTHY);
+        _warp(_proposal(sid).challengeDeadline);
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.InsufficientAgreement.selector, 2, 3, 7_000));
+        engine.finalize(sid);
+    }
+
+    /// Evidence that expired before finalize no longer counts.
+    function test_finalize_rechecksEvidenceValidity() public {
+        bytes32 id = _proposeWithTwo(OFFLINE);
+        uint64 validUntil = _now() + VALIDITY;
+        _warp(validUntil + 1); // still inside [challengeDeadline, expiresAt]
+        assertLe(_now(), _proposal(id).expiresAt);
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.InsufficientParticipation.selector, 0, 2));
+        engine.finalize(id);
+    }
+
+    /// A source revoked or rotated after the proposal no longer counts at finalize.
+    function test_finalize_rechecksSourceAuthorization() public {
+        bytes32 id = _proposeWithTwo(OFFLINE);
+        vm.prank(creator);
+        registry.configureSource(subject, SOURCE_A, signerA, false);
+        _warp(_proposal(id).challengeDeadline);
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.InsufficientParticipation.selector, 1, 2));
+        engine.finalize(id);
+
+        vm.prank(creator);
+        registry.configureSource(subject, SOURCE_A, signerD, true);
+        _skip(1);
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.InsufficientParticipation.selector, 1, 2));
+        engine.finalize(id);
+    }
+
+    /// A failed re-check leaves the proposal Pending; once the evidence supports it again (within
+    /// `expiresAt`) it finalizes, and the event carries the finalize-time set.
+    function test_finalize_reportsFinalizeTimeSet() public {
+        bytes32 a1 = _submit(keyA, SOURCE_A, OFFLINE);
+        bytes32 b1 = _submit(keyB, SOURCE_B, OFFLINE);
+        bytes32 id = engine.proposeTransition(subject, OFFLINE);
+        bytes32 proposeRoot = keccak256(abi.encode(_ids(a1, b1)));
+        _skip(1);
+        _submit(keyB, SOURCE_B, HEALTHY);
+        _warp(_proposal(id).challengeDeadline);
+        vm.expectRevert(abi.encodeWithSelector(IArkStateEngine.InsufficientQuorum.selector, 1, 2));
+        engine.finalize(id);
+        assertEq(uint8(_status(id)), uint8(IArkStateEngine.ProposalStatus.Pending));
+
+        bytes32 b2 = _submit(keyB, SOURCE_B, OFFLINE);
+        bytes32 c2 = _submit(keyC, SOURCE_C, OFFLINE);
+        bytes32[] memory ids = _ids(a1, b2, c2);
+        bytes32 root = keccak256(abi.encode(ids));
+        vm.expectEmit(address(engine));
+        emit IArkStateEngine.StateTransitioned(subject, id, address(this), UNKNOWN, OFFLINE, 1, root, ids, 3, 3);
+        engine.finalize(id);
+        assertEq(_proposal(id).evidenceRoot, proposeRoot); // the stored proposal keeps its snapshot
+        assertEq(_proposal(id).participants, 2);
+    }
+
+    // ------------------------------------------------- participation share
+
+    /// minParticipationBps measures participants against the subject's active sources.
+    function test_participationShare() public {
+        IArkRegistry.PolicyConfig memory c = _config(2, 2, 6_000);
+        c.minParticipationBps = 7_000;
+        bytes32 s = _subjectWithPolicy(keccak256("P-SHARE"), c, keccak256("share"));
+        _submitFor(s, keyA, SOURCE_A, OFFLINE);
+        _submitFor(s, keyB, SOURCE_B, OFFLINE);
+        // 2 of 3 active sources = 6666 bps < 7000.
+        vm.expectRevert(
+            abi.encodeWithSelector(IArkStateEngine.InsufficientParticipationShare.selector, 2, 3, uint16(7_000))
+        );
+        engine.proposeTransition(s, OFFLINE);
+
+        // Inactive sources are not part of the denominator.
+        vm.prank(creator);
+        registry.configureSource(s, SOURCE_C, signerC, false);
+        bytes32 id = engine.proposeTransition(s, OFFLINE);
+
+        // A source added during the window raises the denominator again at finalize: 2 of 3.
+        vm.prank(creator);
+        registry.configureSource(s, SOURCE_C, signerD, true);
+        _warp(_proposal(id).challengeDeadline);
+        vm.expectRevert(
+            abi.encodeWithSelector(IArkStateEngine.InsufficientParticipationShare.selector, 2, 3, uint16(7_000))
+        );
+        engine.finalize(id);
+        _submitFor(s, keyD, SOURCE_C, OFFLINE);
+        engine.finalize(id);
+        assertEq(engine.getState(s).currentState, OFFLINE);
+    }
+
+    /// Boundary: participants * 10_000 == activeSources * bps passes.
+    function test_participationShare_boundary() public {
+        IArkRegistry.PolicyConfig memory c = _config(2, 2, 6_000);
+        c.minParticipationBps = 6_666;
+        bytes32 s = _subjectWithPolicy(keccak256("P-SHARE-6666"), c, keccak256("share-6666"));
+        _submitFor(s, keyA, SOURCE_A, OFFLINE);
+        _submitFor(s, keyB, SOURCE_B, OFFLINE);
+        engine.proposeTransition(s, OFFLINE); // 20_000 >= 3 * 6_666 = 19_998
+
+        c.minParticipationBps = 6_667;
+        bytes32 s2 = _subjectWithPolicy(keccak256("P-SHARE-6667"), c, keccak256("share-6667"));
+        _submitFor(s2, keyA, SOURCE_A, OFFLINE);
+        _submitFor(s2, keyB, SOURCE_B, OFFLINE);
+        vm.expectRevert(
+            abi.encodeWithSelector(IArkStateEngine.InsufficientParticipationShare.selector, 2, 3, uint16(6_667))
+        );
+        engine.proposeTransition(s2, OFFLINE);
     }
 
     function test_inactiveSubject_blocksProposeAndFinalize() public {

@@ -8,10 +8,13 @@ import {IArkEvidence} from "./interfaces/IArkEvidence.sol";
 /// @notice Stores evidence commitments signed by authorized sources (EIP-712).
 /// @dev Domain: name "ARK Protocol", version "1", chainId = block.chainid, verifyingContract =
 ///      this contract. Only 65-byte (r, s, v) signatures with v in {27, 28} and low-s are accepted;
-///      EIP-2098 compact signatures are rejected. Replay protection is a strict per-signer
-///      sequential nonce. Each (subject, source) keeps a pointer to its latest observation, which
-///      the state engine reads; observations per (subject, source) must be strictly increasing in
-///      `observedAt`.
+///      EIP-2098 compact signatures are rejected.
+///      Replay protection: observations per (subject, source) must be strictly increasing in
+///      `observedAt`, the recovered signer must be the source's current authorized signer, and an
+///      `evidenceId` is recorded at most once. The signed `nonce` is a signer-chosen value with no
+///      on-chain ordering (it only distinguishes otherwise identical payloads), so one item that
+///      cannot land never blocks the signer's later items. Each (subject, source) keeps a pointer
+///      to its latest observation, which the state engine reads.
 contract ArkEvidence is IArkEvidence {
     bytes32 private constant _DOMAIN_TYPEHASH =
         keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
@@ -29,7 +32,6 @@ contract ArkEvidence is IArkEvidence {
     bytes32 private immutable _cachedDomainSeparator;
     address private immutable _cachedThis;
 
-    mapping(address signer => uint256) public nonces;
     mapping(bytes32 evidenceId => EvidenceRecord) private _records;
     mapping(bytes32 subjectId => mapping(bytes32 sourceId => bytes32 evidenceId)) public latestEvidenceId;
 
@@ -86,8 +88,10 @@ contract ArkEvidence is IArkEvidence {
 
     /// @notice Records evidence signed by an authorized source. Anyone may relay it.
     /// @dev Checks, in order: subject active, payload hash set, outcome is a schema state,
-    ///      observation window valid and within the policy TTL, observation newer than the
-    ///      source's latest, signature well-formed, signer authorized for `sourceId`, nonce.
+    ///      observation window valid and within the policy TTL, nonce fits in uint64, signature
+    ///      well-formed. If the resulting `evidenceId` is already recorded, it is returned without
+    ///      any state change or event (idempotent relay). Otherwise: observation newer than the
+    ///      source's latest, signer authorized for `sourceId`.
     function submitEvidence(
         bytes32 subjectId,
         bytes32 sourceId,
@@ -103,23 +107,20 @@ contract ArkEvidence is IArkEvidence {
         if (evidenceHash == bytes32(0)) revert InvalidEvidenceHash();
         if (!registry.isValidState(subject.schemaId, outcome)) revert InvalidOutcome(outcome);
         _checkWindow(subject, observedAt, validUntil);
+        if (nonce > type(uint64).max) revert NonceOutOfRange(nonce);
+
+        bytes32 digest = hashEvidence(subjectId, sourceId, evidenceHash, outcome, observedAt, validUntil, nonce);
+        address signer = _recover(digest, signature);
+        evidenceId = keccak256(abi.encode(digest, signer));
+        // A relay of an item that already landed (front-run copy, retried bundle) is a no-op.
+        if (_records[evidenceId].exists) return evidenceId;
 
         bytes32 latestId = latestEvidenceId[subjectId][sourceId];
         if (latestId != bytes32(0)) {
             uint64 latestObservedAt = _records[latestId].observedAt;
             if (observedAt <= latestObservedAt) revert StaleObservation(observedAt, latestObservedAt);
         }
-
-        bytes32 digest = hashEvidence(subjectId, sourceId, evidenceHash, outcome, observedAt, validUntil, nonce);
-        address signer = _recover(digest, signature);
         if (!registry.isAuthorizedSource(subjectId, sourceId, signer)) revert UnauthorizedSource(sourceId, signer);
-        uint256 expected = nonces[signer];
-        if (nonce != expected) revert InvalidNonce(signer, expected, nonce);
-        nonces[signer] = expected + 1;
-
-        evidenceId = keccak256(abi.encode(digest, signer));
-        // Unreachable while nonces are strictly sequential; kept as a cheap invariant guard.
-        if (_records[evidenceId].exists) revert DuplicateEvidence(evidenceId);
 
         _records[evidenceId] = EvidenceRecord({
             subjectId: subjectId,
@@ -131,7 +132,7 @@ contract ArkEvidence is IArkEvidence {
             exists: true,
             validUntil: validUntil,
             // forge-lint: disable-next-line(unsafe-typecast)
-            nonce: uint64(nonce) // nonce == nonces[signer], which only grows by one per submission
+            nonce: uint64(nonce) // checked against type(uint64).max above
         });
         latestEvidenceId[subjectId][sourceId] = evidenceId;
 
