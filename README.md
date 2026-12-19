@@ -9,10 +9,10 @@ API health monitoring ("is `production-api` up or down?") is the first demo use 
 - Live site: https://ark-protocol.vercel.app
 - Network: Monad Testnet (chain id 10143)
 
+All code lives in [`ark-protocol/`](./ark-protocol); paths below are relative to it.
+
 ## Deployed on Monad Testnet
 
-
-All code lives in [`ark-protocol/`](./ark-protocol); paths below are relative to it.
 | Contract | Address |
 |---|---|
 | ArkHub | [`0xa852f00304C995Fe2C9a18Ce872FeAD8b9D1E9eB`](https://testnet.monadvision.com/address/0xa852f00304C995Fe2C9a18Ce872FeAD8b9D1E9eB) |
@@ -59,7 +59,7 @@ pnpm -r test
 pnpm --filter examples start
 
 # website
-cd ark-protocol/apps/web && pnpm install && pnpm dev
+cd apps/web && pnpm install && pnpm dev
 ```
 
 ## Status and limits
