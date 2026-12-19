@@ -8,9 +8,9 @@ Constants and immutables use no storage slots:
 | Contract | Constant / immutable |
 |---|---|
 | ArkHub | `PROTOCOL_VERSION = 1` |
-| ArkRegistry | `MAX_STATES_PER_SCHEMA = 32`, `MAX_SOURCES_PER_SUBJECT = 16`, `MAX_DURATION = 30 days`, `_MIN_CHALLENGE_PERIOD = 60` (private) |
+| ArkRegistry | `MAX_STATES_PER_SCHEMA = 32`, `MAX_SOURCES_PER_SUBJECT = 16`, `MAX_DURATION = 30 days`, `_MIN_WINDOW = 60` (private) |
 | ArkEvidence | `EVIDENCE_TYPEHASH`, `registry`, cached EIP-712 chain id / separator / address |
-| ArkStateEngine | `VERIFIER_GAS_LIMIT = 150_000`, `registry`, `evidence` |
+| ArkStateEngine | `VERIFIER_GAS_LIMIT = 150_000`, `_VERIFIER_GAS_RESERVE = 10_000` (private), `_MAX_FINALIZE_GRACE = 1 hours` (private), `registry`, `evidence` |
 
 ## ArkHub
 
@@ -69,6 +69,7 @@ Raw payload bytes are never stored on-chain; `evidenceHash` commits to the off-c
 | 0 | _states | mapping(bytes32 => StateRecord) | Finalized state per subject |
 | 1 | _proposals | mapping(bytes32 => Proposal) | Proposal lifecycle |
 | 2 | _challengers | mapping(bytes32 => mapping(address => bool)) | Stakeholders that already challenged a proposal (one challenge each) |
+| 3 | _pausedDuration | mapping(bytes32 => uint64) | Cumulative seconds spent in `Challenged` status across dismissals |
 
 | Struct | Slots | Layout |
 |---|---|---|
