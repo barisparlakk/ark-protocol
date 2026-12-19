@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# LOCAL ANVIL ONLY. Deploys, finalizes the manifest, and registers the demo on a running anvil node.
+# LOCAL ANVIL ONLY. Deploys, finalizes the manifest, registers the demo and records it in the
+# manifest, on a running anvil node. Run script/demo-local.sh afterwards for the end-to-end smoke run.
 #
 # Usage: script/deploy-local.sh [rpc-url]   (default http://127.0.0.1:8545)
 #
@@ -29,8 +30,9 @@ export PRIVATE_KEY="$ANVIL_KEY_0"
 export MONITOR_SIGNER_1="$(cast wallet address --private-key "$ANVIL_KEY_1")"
 export MONITOR_SIGNER_2="$(cast wallet address --private-key "$ANVIL_KEY_2")"
 export MONITOR_SIGNER_3="$(cast wallet address --private-key "$ANVIL_KEY_3")"
-unset ARK_HUB_OWNER ARK_RESOLVER ARK_REGISTRY
+unset ARK_OWNER ARK_HUB_OWNER ARK_RESOLVER ARK_REGISTRY
 
 forge script script/Deploy.s.sol:Deploy --rpc-url "$RPC" --broadcast
 script/finalize-manifest.sh "$RPC"
 forge script script/SetupDemo.s.sol:SetupDemo --rpc-url "$RPC" --broadcast
+script/finalize-manifest.sh --demo "$RPC"

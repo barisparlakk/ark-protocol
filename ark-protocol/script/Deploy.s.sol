@@ -10,8 +10,14 @@ import {ArkHub} from "../src/ArkHub.sol";
 
 /// @notice Deploys the four ARK core modules and wires them into ArkHub.
 /// @dev Env:
-///      PRIVATE_KEY     deployer key (required). Becomes the registry owner and the initial hub owner.
-///      ARK_HUB_OWNER   optional final hub owner; hub ownership is transferred after wiring.
+///      PRIVATE_KEY     deployer key (required). Constructs every module, owns ArkRegistry and ArkHub,
+///                      and calls `hub.setModules`.
+///      ARK_OWNER       optional final owner of BOTH ArkRegistry and ArkHub. Ownership is two-step:
+///                      the script only starts the transfer (`pendingOwner`); ARK_OWNER must call
+///                      `acceptOwnership()` on each contract. Run SetupDemo before accepting, since
+///                      it needs the registry owner's key.
+///      ARK_HUB_OWNER   removed in ABI v1 (the hub and the registry must share one owner); the
+///                      script refuses to run if it is still set.
 ///
 ///      Writes `deployments/<chainId>.pending.json` with status "simulated". Forge runs this code
 ///      before any transaction is sent, so the script cannot know whether a broadcast succeeded.
@@ -25,26 +31,50 @@ contract Deploy is Script {
         ArkHub hub;
     }
 
-    error HubOwnerMismatch();
+    error LegacyHubOwnerVariable();
+    error OwnershipMismatch(address registryOwner, address hubOwner, address expected);
+    error PendingOwnerMismatch(address registryPending, address hubPending, address expected);
+    error WiringMismatch();
 
     function run() external returns (Deployment memory d) {
+        if (vm.envExists("ARK_HUB_OWNER")) revert LegacyHubOwnerVariable();
         uint256 deployerKey = vm.envUint("PRIVATE_KEY");
         address deployer = vm.addr(deployerKey);
-        address hubOwner = vm.envOr("ARK_HUB_OWNER", deployer);
+        address finalOwner = vm.envOr("ARK_OWNER", deployer);
+        // address(0) would mean "cancel"; never a valid final owner.
+        address pendingOwner = finalOwner == deployer ? address(0) : finalOwner;
 
         vm.startBroadcast(deployerKey);
         d = _deployCore(deployer);
         d.hub.setModules(address(d.registry), address(d.evidence), address(d.stateEngine));
-        if (hubOwner != deployer) d.hub.transferOwnership(hubOwner);
+        if (pendingOwner != address(0)) {
+            d.registry.transferOwnership(pendingOwner);
+            d.hub.transferOwnership(pendingOwner);
+        }
         vm.stopBroadcast();
 
-        if (d.hub.owner() != hubOwner) revert HubOwnerMismatch();
+        _check(d, deployer, pendingOwner);
+        _writePendingManifest(d, deployer, pendingOwner);
+        _log(d, deployer, pendingOwner);
+    }
 
-        _writePendingManifest(d, deployer, hubOwner);
-        _log(d, deployer, hubOwner);
+    function _check(Deployment memory d, address deployer, address pendingOwner) internal view {
+        if (d.registry.owner() != deployer || d.hub.owner() != deployer) {
+            revert OwnershipMismatch(d.registry.owner(), d.hub.owner(), deployer);
+        }
+        if (d.registry.pendingOwner() != pendingOwner || d.hub.pendingOwner() != pendingOwner) {
+            revert PendingOwnerMismatch(d.registry.pendingOwner(), d.hub.pendingOwner(), pendingOwner);
+        }
+        if (
+            address(d.evidence.registry()) != address(d.registry)
+                || address(d.stateEngine.registry()) != address(d.registry)
+                || address(d.stateEngine.evidence()) != address(d.evidence) || d.hub.registry() != address(d.registry)
+                || d.hub.evidence() != address(d.evidence) || d.hub.stateEngine() != address(d.stateEngine)
+        ) revert WiringMismatch();
     }
 
     /// @dev The only place that knows constructor signatures. Update here if they change.
+    ///      Order matters: the engine constructor reverts unless `evidence.registry() == registry`.
     ///      ArkRegistry(address initialOwner)
     ///      ArkEvidence(address registry)
     ///      ArkStateEngine(address registry, address evidence)
@@ -56,7 +86,7 @@ contract Deploy is Script {
         d.hub = new ArkHub(owner);
     }
 
-    function _writePendingManifest(Deployment memory d, address deployer, address hubOwner) internal {
+    function _writePendingManifest(Deployment memory d, address deployer, address pendingOwner) internal {
         string memory contracts = "contracts";
         _serializeContract(contracts, "ArkRegistry", address(d.registry));
         _serializeContract(contracts, "ArkEvidence", address(d.evidence));
@@ -65,10 +95,11 @@ contract Deploy is Script {
 
         string memory owners = "owners";
         vm.serializeAddress(owners, "registry", deployer);
-        owners = vm.serializeAddress(owners, "hub", hubOwner);
+        vm.serializeAddress(owners, "hub", deployer);
+        owners = vm.serializeAddress(owners, "pendingOwner", pendingOwner);
 
         string memory root = "manifest";
-        vm.serializeUint(root, "manifestVersion", 1);
+        vm.serializeUint(root, "manifestVersion", 2);
         vm.serializeString(root, "status", "simulated");
         vm.serializeUint(root, "chainId", block.chainid);
         vm.serializeAddress(root, "deployer", deployer);
@@ -92,9 +123,10 @@ contract Deploy is Script {
         return vm.serializeString(parent, name, entry);
     }
 
-    function _log(Deployment memory d, address deployer, address hubOwner) internal pure {
+    function _log(Deployment memory d, address deployer, address pendingOwner) internal pure {
         console2.log("deployer       ", deployer);
-        console2.log("hub owner      ", hubOwner);
+        console2.log("owner          ", deployer);
+        console2.log("pending owner  ", pendingOwner);
         console2.log("ArkRegistry    ", address(d.registry));
         console2.log("ArkEvidence    ", address(d.evidence));
         console2.log("ArkStateEngine ", address(d.stateEngine));
